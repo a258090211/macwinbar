@@ -1,0 +1,4 @@
+module MaterialSupport {
+    header "MaterialSupport.h"
+    export *
+}

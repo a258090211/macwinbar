@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+build/
+.DS_Store
+*.profraw
+*.p12
+*.p8
+*.pem
+*.key
+.env
+.env.*

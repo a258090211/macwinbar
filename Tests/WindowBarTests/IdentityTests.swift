@@ -1,0 +1,85 @@
+import XCTest
+import AppKit
+@testable import WindowBar
+
+final class IdentityTests: XCTestCase {
+    private let bounds = CGRect(x: 20, y: 40, width: 600, height: 420)
+    private let one = AXUIElementCreateApplication(91011)
+    private let two = AXUIElementCreateApplication(91012)
+    private let three = AXUIElementCreateApplication(91013)
+
+    private func window(_ element: AXUIElement, _ number: CGWindowID, minimized: Bool = false) -> TrackedWindow {
+        TrackedWindow(element: element, pid: 91010, title: "相同标题", frame: bounds,
+                      minimized: minimized, fullScreen: false, number: number)
+    }
+
+    private var ledger = WindowIdentity()
+    private func update(_ windows: [TrackedWindow], at time: Double = 0,
+                        gone: Set<AXUIElement> = [], offScreen: [CGWindowID] = [],
+                        hidden: Bool = false) -> [TrackedWindow] {
+        var list = [CGWindowID: WindowServer.Window]()
+        for window in windows { list[window.number!] = .init(frame: bounds, onScreen: !window.minimized) }
+        for number in offScreen { list[number] = .init(frame: bounds, onScreen: false) }
+        return ledger.update(WindowSnapshot(windows: windows, focused: windows.first?.element), hidden: hidden,
+                             destroyed: gone, server: list, now: time).windows
+    }
+
+    func testMissingSnapshotPreservesGroupAndReturnsToSameSlot() {
+        let start = update([window(one, 51), window(two, 52)])
+        var order = WindowOrder<UUID>()
+        order.reconcile(start.map(\.id))
+        order.drop(order.slots[1].id, on: order.slots[0].id, action: .group)
+        let folder = order.slots[0]
+        let gap = update([window(two, 52)], at: 1)
+        XCTAssertEqual(gap.count, 2)
+        XCTAssertFalse(gap[1].available)
+        order.reconcile(gap.map(\.id))
+        let back = update([window(two, 52), window(three, 51)], at: 1.25)
+        XCTAssertEqual(back[1].element, three)
+        XCTAssertTrue(back[1].available)
+        order.reconcile(back.map(\.id))
+        XCTAssertEqual(order.slots, [folder])
+    }
+
+    func testConfirmedExitRemovesWindowAndNeverTransfersByTitle() {
+        let start = update([window(one, 51)])
+        let next = update([window(two, 52)], at: 1, gone: [one])
+        XCTAssertEqual(next.count, 1)
+        XCTAssertNotEqual(start[0].id, next[0].id)
+        XCTAssertEqual(update([], at: 2).count, 1)
+        XCTAssertTrue(update([], at: 3).isEmpty)
+    }
+
+    func testNativeTabsSwapOnlyWithUniqueEvidence() {
+        let start = update([window(one, 51)])
+        let tab = update([window(two, 52)], at: 1, offScreen: [51])
+        XCTAssertEqual(start.map(\.id), tab.map(\.id))
+        let back = update([window(one, 51)], at: 2, offScreen: [52])
+        XCTAssertEqual(start.map(\.id), back.map(\.id))
+        let split = update([window(one, 51), window(two, 52)], at: 3)
+        XCTAssertEqual(Set(split.map(\.id)).count, 2)
+        let ambiguous = update([window(three, 53)], at: 4, offScreen: [51, 52])
+        XCTAssertEqual(ambiguous.count, 3)
+        XCTAssertFalse(split.map(\.id).contains(ambiguous[0].id))
+    }
+
+    func testMinimizedPositionAndIdentitySurviveRepeatedAbsence() {
+        let start = update([window(one, 51)])
+        var displaced = window(one, 51, minimized: true)
+        displaced.frame = CGRect(x: 8000, y: 20, width: 1, height: 1)
+        XCTAssertEqual(update([displaced])[0].frame, bounds)
+        _ = update([], at: 1, offScreen: [51])
+        let held = update([], at: 20, offScreen: [51])
+        XCTAssertEqual(held.first?.id, start[0].id)
+        XCTAssertEqual(held.first?.frame, bounds)
+        XCTAssertTrue(update([], at: 22).isEmpty)
+    }
+
+    func testDeduplicateAndHandleReordering() {
+        let a = window(one, 51), b = window(two, 52)
+        let first = update([a, a, b])
+        XCTAssertEqual(first.count, 2)
+        let next = update([window(two, 52), window(one, 51)])
+        XCTAssertEqual(first.map(\.id), next.reversed().map(\.id))
+    }
+}

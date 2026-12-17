@@ -1,0 +1,363 @@
+import AppKit
+
+struct BarItem: Equatable {
+    enum ID: Hashable {
+        case launcher, permission, pin(URL), task(UUID), app(pid_t), overflow, drawer, settings, clock
+
+        var draggable: Bool {
+            switch self { case .pin, .task: return true; default: return false }
+        }
+
+        func accepts(_ source: ID) -> Bool {
+            switch (self, source) {
+            case (.task, .task), (.pin, .pin): return true
+            default: return false
+            }
+        }
+    }
+    let id: ID
+    var title = ""
+    var icon: NSImage? = nil
+    var help = ""
+    var active = false
+    var minimized = false
+    var members: [NSImage] = []
+    var windowKeys: String? = nil
+    var caption: WindowCaption = .original
+    var badge: String? = nil
+    var label: String {
+        let basic = help.isEmpty ? title : help
+        return badge.map { basic + " · " + $0 } ?? basic
+    }
+    var toolTip: String {
+        if case .task = id, !isFolder { return title }
+        return label
+    }
+
+    var isFolder: Bool { members.count > 1 }
+    var iconOnly: Bool {
+        switch caption {
+        case .icon, .initial: return true
+        default: return isFolder
+        }
+    }
+
+    var captionText: String {
+        if case let .label(text, _) = caption { return text }
+        return title
+    }
+
+    static let captionFont: NSFont = {
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        guard let rounded = font.fontDescriptor.withDesign(.rounded) else { return font }
+        return NSFont(descriptor: rounded, size: 12) ?? font
+    }()
+
+    // 4pt margin, 10pt padding, 22pt icon, 6pt gap, text and mirrored padding.
+    static let captionStart: CGFloat = 42
+    static let captionInset: CGFloat = 14
+    var preferredWidth: CGFloat {
+        if isFolder { return 48 }
+        if iconOnly { return 40 }
+        let base = Self.captionStart + Self.captionInset
+        if case .label(_, fixed: true) = caption { return base + 140 }
+        let width = (captionText as NSString).size(withAttributes: [.font: Self.captionFont]).width
+        return base + min(140, ceil(width))
+    }
+
+    var images: [NSImage] { isFolder ? members : [icon].compactMap { $0 } }
+}
+
+final class BarButton: NSButton {
+    var item: BarItem {
+        didSet {
+            guard item != oldValue else { return }
+            if oldValue.windowKeys != item.windowKeys { setAccessibilityIdentifier(item.windowKeys) }
+            if oldValue.toolTip != item.toolTip { toolTip = item.toolTip }
+            if oldValue.label != item.label {
+                setAccessibilityLabel(item.label)
+            }
+            needsDisplay = true
+        }
+    }
+    var compact = false { didSet { if compact != oldValue { needsDisplay = true } } }
+    var preview: [NSImage] = [] { didSet { needsDisplay = true } }
+    var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
+    private var tracking: NSTrackingArea?
+    private var start: CGPoint?
+    private var closePressed = false
+    private var bar: TaskbarView? { superview as? TaskbarView }
+    private var radius: CGFloat { compact ? 4 : 5 }
+    private var closeRect: CGRect {
+        let size: CGFloat = compact ? 14 : 18
+        return CGRect(x: bounds.width - size, y: isFlipped ? 0 : bounds.height - size, width: size, height: size)
+    }
+
+    init(_ item: BarItem) {
+        self.item = item
+        super.init(frame: .zero)
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        refusesFirstResponder = true
+        setAccessibilityLabel(item.label)
+        setAccessibilityIdentifier(item.windowKeys)
+        toolTip = item.toolTip
+        target = self
+        action = #selector(clicked)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+        if let window { hovering = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func rightMouseDown(with event: NSEvent) { bar?.invoke?(item.id, self, true) }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
+        guard item.id.draggable else { super.mouseDown(with: event); return }
+        start = event.locationInWindow
+        closePressed = item.isFolder && closeRect.contains(convert(event.locationInWindow, from: nil))
+        isHighlighted = true
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let bar, !closePressed else { return }
+        let point = event.locationInWindow
+        if !bar.isDragging && hypot(point.x - start.x, point.y - start.y) < 5 { return }
+        bar.drag(self, to: bar.convert(point, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard start != nil, let bar else { return }
+        start = nil
+        isHighlighted = false
+        needsDisplay = true
+        if bar.isDragging {
+            bar.finishDrag(self, at: bar.convert(event.locationInWindow, from: nil))
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if closePressed {
+            if closeRect.contains(point), case let .task(id) = item.id { bar.dissolve?(id) }
+        } else if bounds.contains(point) { clicked() }
+    }
+
+    @objc private func clicked() { bar?.invoke?(item.id, self, false) }
+
+    private func fill(_ rect: NSRect, _ radius: CGFloat, _ color: NSColor) {
+        color.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+    }
+
+    private func symbol(_ name: String, _ rect: NSRect, _ color: NSColor, _ size: CGFloat) {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return }
+        let r = NSRect(x: (rect.midX - image.size.width / 2).rounded(),
+                       y: (rect.midY - image.size.height / 2).rounded(), width: image.size.width, height: image.size.height)
+        image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    private func text(_ title: String, _ rect: NSRect, _ font: NSFont, _ color: NSColor, centered: Bool = false) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = centered ? .center : .left
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        let label = title as NSString
+        let height = ceil(label.size(withAttributes: attrs).height)
+        label.draw(in: NSRect(x: rect.minX, y: floor(rect.midY - height / 2), width: max(1, rect.width), height: height),
+                   withAttributes: attrs)
+    }
+
+    private func drawGrid(in rect: CGRect) {
+        let base = rect.insetBy(dx: 1, dy: 1)
+        let shape = NSBezierPath(roundedRect: base, xRadius: radius, yRadius: radius)
+        NSGradient(starting: NSColor(white: 0.45, alpha: 1), ending: NSColor(white: 0.17, alpha: 1))?
+            .draw(in: shape, angle: isFlipped ? 80 : -80)
+        let palette: [NSColor] = [.systemPink, .systemOrange, .systemYellow, .systemGreen,
+                                   .systemMint, .systemCyan, .systemBlue, .systemIndigo, .systemPurple]
+        let cell = base.width * 0.25
+        for i in 0..<9 {
+            let x = base.midX + CGFloat(i % 3 - 1) * cell
+            let y = base.midY + CGFloat(i / 3 - 1) * cell
+            let size = cell * 0.73
+            fill(CGRect(x: x - size / 2, y: y - size / 2, width: size, height: size), 1, palette[i])
+        }
+    }
+
+    private func drawAppIcon(in rect: CGRect) {
+        guard let icon = item.icon else { return }
+        let scale = window?.backingScaleFactor ?? 1
+        let required = Int(ceil(rect.width * scale))
+        // Avoid upscaling a small, pre-framed icon. Pick the smallest suitable
+        // logical size and prefer the display's scale when both are available.
+        let artwork = icon.representations.filter { rep in
+            rep.size.width >= rect.width && rep.pixelsWide >= required &&
+                (rep.size.width >= 128 || CGFloat(rep.pixelsWide) > rep.size.width)
+        }.min { left, right in
+            if left.size.width != right.size.width { return left.size.width < right.size.width }
+            return left.pixelsWide < right.pixelsWide
+        }
+        let hints: [NSImageRep.HintKey: Any] = [.interpolation: NSImageInterpolation.high.rawValue]
+        if let artwork, artwork.draw(in: rect, from: CGRect(origin: .zero, size: artwork.size), operation: .sourceOver,
+                                     fraction: 1, respectFlipped: true, hints: hints) { return }
+        icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: hints)
+    }
+
+    private func drawFolder(_ images: [NSImage], in rect: CGRect) {
+        let background = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+        NSColor.labelColor.withAlphaComponent(0.095).setFill()
+        background.fill()
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+        background.lineWidth = 0.75
+        background.stroke()
+        let faded = item.minimized && preview.isEmpty && !hovering
+        let side = floor((rect.width - 2) / 2)
+        for (index, image) in images.prefix(4).enumerated() {
+            let row = isFlipped ? index / 2 : 1 - index / 2
+            let x = images.count == 3 && index == 2 ? rect.midX - side/2 : rect.minX + 1 + CGFloat(index % 2) * side
+            let y = images.count == 2 ? rect.midY - side/2 : rect.minY + 1 + CGFloat(row) * side
+            let tile = CGRect(x: x.rounded(), y: y.rounded(), width: side, height: side)
+            if index == 3 && images.count > 4 {
+                text("+\(images.count - 3)", tile, .systemFont(ofSize: 8, weight: .bold), .labelColor, centered: true)
+            } else {
+                image.draw(in: tile, from: .zero, operation: .sourceOver, fraction: faded ? 0.57 : 1,
+                           respectFlipped: true, hints: nil)
+            }
+        }
+    }
+
+    var hasGlassTitle = false { didSet { if oldValue != hasGlassTitle { needsDisplay = true } } }
+    var titleRect: CGRect {
+        CGRect(x: 4, y: bounds.midY - 17, width: bounds.width - 8, height: 34)
+    }
+
+    private func drawTitlePlate(dark: Bool, hovered: Bool) {
+        let rect = titleRect
+        if Glass.accessible {
+            fill(rect, 10, .controlBackgroundColor)
+            NSColor.labelColor.setStroke()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10).stroke()
+        } else if hasGlassTitle {
+            if hovered { fill(rect, 10, NSColor.white.withAlphaComponent(0.07)) }
+        } else {
+            let shade = dark ? NSColor.black : .white
+            fill(rect, 10, shade.withAlphaComponent(dark ? (hovered ? 0.33 : 0.25) : (hovered ? 0.336 : 0.24)))
+            let top = NSColor.white.withAlphaComponent(dark ? (hovered ? 0.34 : 0.22) : (hovered ? 0.7 : 0.55))
+            let bottom = dark ? NSColor.white.withAlphaComponent(0.04) : NSColor.black.withAlphaComponent(0.1)
+            let rim = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+            rim.append(NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5))
+            rim.windingRule = .evenOdd
+            NSGradient(starting: top, ending: bottom)?.draw(in: rim, angle: isFlipped ? 90 : -90)
+        }
+    }
+
+    private func drawWindow() {
+        let merging = !preview.isEmpty
+        let hovered = hovering && bar?.isDragging != true
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let ink = dark ? NSColor.white : .black
+        let iconOnly = compact || item.iconOnly
+        if !iconOnly { drawTitlePlate(dark: dark, hovered: hovered) }
+        if isHighlighted || (hovered && iconOnly) {
+            fill(iconOnly ? bounds : titleRect, iconOnly ? radius : 10,
+                 ink.withAlphaComponent(isHighlighted ? 0.12 : 0.06))
+        }
+        if merging {
+            NSColor.controlAccentColor.setStroke()
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
+            path.lineWidth = 2
+            path.stroke()
+        }
+        let size: CGFloat = compact ? 32 : (iconOnly ? 40 : 22)
+        let icon = CGRect(x: iconOnly ? (bounds.width - size) / 2 : BarItem.captionInset,
+                          y: bounds.midY - size / 2, width: size, height: size)
+        if merging || item.isFolder {
+            let side: CGFloat = compact ? 26 : 34
+            let tile = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+            drawFolder(merging ? preview : item.members, in: tile)
+        } else {
+            drawAppIcon(in: icon)
+            if !iconOnly {
+                let rect = CGRect(x: BarItem.captionStart, y: 1,
+                                  width: bounds.width - BarItem.captionStart - BarItem.captionInset, height: bounds.height)
+                let opacity: CGFloat = dark ? (item.minimized ? 0.60 : 0.92) : (item.minimized ? 0.62 : 0.85)
+                text(item.captionText, rect, BarItem.captionFont, Glass.accessible ? .labelColor : ink.withAlphaComponent(opacity))
+            } else if case let .initial(value) = item.caption, !compact {
+                let width: CGFloat = value.count > 1 ? 20 : 16
+                let plate = CGRect(x: bounds.maxX - width, y: isFlipped ? bounds.height - 22 : 6, width: width, height: 16)
+                fill(plate, 8, .white)
+                text(value, plate, .systemFont(ofSize: 10, weight: .medium), .black, centered: true)
+            }
+        }
+        if !merging && (item.active || iconOnly) {
+            let w: CGFloat = item.active ? 12 : 4
+            let h: CGFloat = item.active || compact ? 3 : 4
+            fill(NSRect(x: floor(bounds.midX - w/2), y: isFlipped ? bounds.height - h : 0, width: w, height: h),
+                 h/2, ink.withAlphaComponent(Glass.accessible ? 1 : (dark ? 0.57 : 0.50)))
+        }
+        if item.isFolder && hovered {
+            let badge = compact
+                ? CGRect(x: bounds.width - 14, y: isFlipped ? 0 : bounds.height - 14, width: 14, height: 14)
+                : closeRect.insetBy(dx: 1, dy: 1)
+            fill(badge, 3, NSColor(white: 0.12, alpha: 0.96))
+            symbol("xmark", badge, .white, compact ? 7 : 9)
+        }
+    }
+
+    private func drawBadge() {
+        guard let badge = item.badge, preview.isEmpty, !(item.isFolder && hovering) else { return }
+        let height: CGFloat = compact || !item.iconOnly ? 13 : 15
+        let width = max(height, CGFloat(badge.count) * (compact ? 5.5 : 6) + 6)
+        let end = compact || item.iconOnly || item.isFolder ? bounds.maxX : min(41, bounds.maxX)
+        let rect = CGRect(x: end - width, y: isFlipped ? 0 : bounds.height - height, width: width, height: height)
+        fill(rect.insetBy(dx: -0.6, dy: -0.6), height/2, .white.withAlphaComponent(0.8))
+        fill(rect, height/2, NSColor(srgbRed: 0.91, green: 0.14, blue: 0.19, alpha: 1))
+        text(badge, rect, .systemFont(ofSize: compact ? 9 : 10, weight: .bold), .white, centered: true)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        defer { drawBadge() }
+        let accent = NSColor.controlAccentColor
+        let offset: CGFloat = isHighlighted ? 0.13 : hovering ? 0.075 : 0
+        switch item.id {
+        case .task, .app:
+            drawWindow()
+        case .permission:
+            fill(bounds, radius, accent.withAlphaComponent(0.14 + offset))
+            let tiny = bounds.width < 80
+            symbol("lock.open", tiny ? bounds : NSRect(x: 6, y: 0, width: 24, height: bounds.height), accent, 13)
+            if !tiny { text(item.title, NSRect(x: 34, y: 0, width: bounds.width - 36, height: bounds.height),
+                            .systemFont(ofSize: 12, weight: .medium), .labelColor) }
+        default:
+            if offset > 0 { fill(bounds, radius, NSColor.labelColor.withAlphaComponent(offset)) }
+            switch item.id {
+            case .launcher:
+                drawGrid(in: bounds.insetBy(dx: 3, dy: 3))
+            case .drawer:
+                symbol(isHighlighted ? "tray.full.fill" : "tray.full", bounds, .labelColor, compact ? 15 : 17)
+            case .settings:
+                symbol("ellipsis", bounds, .labelColor.withAlphaComponent(0.74), compact ? 15 : 17)
+            case .pin:
+                drawAppIcon(in: bounds)
+            case .overflow:
+                text(item.title, bounds, .systemFont(ofSize: 13, weight: .medium), .labelColor, centered: true)
+            case .clock:
+                text(item.title, bounds, .monospacedDigitSystemFont(ofSize: 12, weight: .medium), .labelColor, centered: true)
+            default: break
+            }
+        }
+    }
+}

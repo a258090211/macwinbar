@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>WindowBar</string>
+    <key>CFBundleDisplayName</key><string>WindowBar</string>
+    <key>CFBundleExecutable</key><string>WindowBar</string>
+    <key>CFBundleIdentifier</key><string>local.fengmiao.WindowBar</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+    <key>CFBundleAllowMixedLocalizations</key><true/>
+    <key>CFBundleShortVersionString</key><string>0.4.0</string>
+    <key>CFBundleVersion</key><string>8</string>
+    <key>SUFeedURL</key><string>https://github.com/a258090211/macwinbar/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>3+swVpFTs5nh1WADrLUIjFppJu55oJeBUzBHsqS9FfU=</string>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUSendsSystemProfile</key><false/>
+    <key>CFBundleIconFile</key><string>WindowBar</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
