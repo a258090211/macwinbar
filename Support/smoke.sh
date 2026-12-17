@@ -2,12 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
-swiftc -parse-as-library -O Sources/WindowBar/{Layout,Accessibility,WindowServer,WindowActions,WindowIndex,WindowIdentity}.swift \
+swiftc -parse-as-library -O Sources/WindowBar/{Layout,Accessibility,WindowServer,WindowActions,WindowIndex,WindowIdentity,WeChatWindows}.swift \
     Support/Smoke.swift -o .build/windowbar-smoke
 .build/windowbar-smoke
 .build/windowbar-smoke --fixed
 .build/windowbar-smoke --regular
-swiftc -parse-as-library -O Sources/WindowBar/{Layout,Accessibility,WindowServer,WindowIndex,WindowIdentity}.swift \
+swiftc -parse-as-library -O Sources/WindowBar/{Layout,Accessibility,WindowServer,WindowIndex,WindowIdentity,WeChatWindows}.swift \
     Support/TabSmoke.swift -o .build/tab-smoke
 .build/tab-smoke
 swiftc -parse-as-library -O Sources/WindowBar/{Layout,Accessibility,WindowServer,WindowActions}.swift \

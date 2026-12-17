@@ -79,9 +79,10 @@ struct Preview {
                                     (4,"项目提案.pdf"),(6,"收件箱"),(7,"十二月"),(1,"新标签页")]
         var tasks = docs.enumerated().map { index, entry in
             BarItem(id: .task(UUID()), title: entry.1, icon: launcher.icon(urls[entry.0]),
-                    active: index == 1, minimized: index == 4)
+                    active: index == 1, minimized: index == 4, applications: [urls[entry.0]])
         }
         tasks[2].members = [5,2,1].map { launcher.icon(urls[$0]) }
+        tasks[2].applications = [5,2,1].map { urls[$0] }
         tasks[3].badge = "8"
         tasks[5].badge = "25"
         let permission = args.contains("permission")
@@ -110,20 +111,28 @@ struct Preview {
         floating.appearance = window.appearance
         floating.ignoresMouseEvents = true
         let launchpad = Launchpad(launcher: launcher)
-        if pad {
-            let entries = launcher.applications(running: []).filter { $0.url.path.hasPrefix("/System/Applications/") }
-            let host = TaskbarPanel(display: Display(frame: screen.frame, visible: screen.visibleFrame,
-                                                     primaryTop: screen.frame.maxY))
-            launchpad.toggle(from: host, button: strip, entries: entries)
-            guard let content = launchpad.contentView else { return }
-            launchpad.dismiss()
-            launchpad.contentView = nil
-            content.frame.origin = CGPoint(x: floor((width-content.frame.width)/2), y: 80)
-            background.addSubview(content)
-        }
         window.orderFrontRegardless()
         floating.orderFrontRegardless()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.22))
+        if pad {
+            let demo = [0, 1, 3, 7, 6, 2].map { i in
+                Launcher.Entry(url: urls[i], name: launcher.name(urls[i]), running: [0, 1, 3].contains(i))
+            }
+            let entries = demo + launcher.applications(running: []).filter { entry in
+                entry.url.path.hasPrefix("/System/Applications/") && !demo.contains { $0.url.path == entry.url.path }
+            }
+            let library = UserDefaults.standard
+            library.set(demo.map { $0.url.path }, forKey: "launchpadFavorites")
+            defer { library.removeObject(forKey: "launchpadFavorites") }
+            launchpad.appearance = window.appearance
+            launchpad.toggle(from: floating, button: strip, entries: entries)
+            if args.contains("search") {
+                func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
+                let field = descendants(launchpad.contentView!).compactMap { $0 as? NSSearchField }.first!
+                field.stringValue = "js"
+                launchpad.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+            }
+        }
         let drawer = Drawer()
         if tray {
             let sample = [(2, "终端", "本地会话"), (6, "邮件", "收件箱"), (7, "日历", "十二月")]
@@ -146,6 +155,7 @@ struct Preview {
         capture.arguments = ["-x","-R",region,args[3]]
         try capture.run()
         capture.waitUntilExit()
+        launchpad.dismiss()
         drawer.dismiss()
         window.orderOut(nil)
         if capture.terminationStatus != 0 { exit(1) }

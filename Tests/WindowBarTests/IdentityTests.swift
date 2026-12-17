@@ -82,4 +82,48 @@ final class IdentityTests: XCTestCase {
         let next = update([window(two, 52), window(one, 51)])
         XCTAssertEqual(first.map(\.id), next.reversed().map(\.id))
     }
+
+    func testResidentAppSurvivesDestroyAndReopensInSameFolder() throws {
+        ledger = WindowIdentity(reopenPID: 91010)
+        let original = try XCTUnwrap(update([window(one, 51)]).first)
+        var order = WindowOrder<UUID>()
+        let peer = UUID()
+        order.reconcile([peer, original.id])
+        order.drop(order.slots[1].id, on: order.slots[0].id, action: .group)
+        let folder = order.slots
+        for t in [0.1, 1.2, 6, 300] {
+            let gap = update([], at: t, gone: [one], hidden: true)
+            XCTAssertEqual(gap.map(\.id), [original.id])
+            let entry = try XCTUnwrap(gap.first)
+            XCTAssertTrue(entry.reopenApplication && !entry.available && entry.minimized)
+            XCTAssertEqual(entry.frame, bounds)
+            XCTAssertNil(entry.number)
+            XCTAssertTrue(ledger.handles.isEmpty && !ledger.needsConfirmation)
+            order.reconcile([peer, entry.id])
+            XCTAssertEqual(order.slots, folder)
+        }
+        let back = update([window(two, 90)], at: 301)
+        XCTAssertEqual(back.map(\.id), [original.id])
+        XCTAssertEqual(back.first?.element, two)
+        XCTAssertFalse(back[0].reopenApplication)
+        XCTAssertTrue(back[0].available)
+        order.reconcile([peer, back[0].id])
+        XCTAssertEqual(order.slots, folder)
+    }
+
+    func testOnlyOneResidentEntryAndNoDuplicateAlongsideRealWindows() {
+        ledger = WindowIdentity(reopenPID: 91010)
+        let initial = update([])
+        XCTAssertEqual(initial.count, 1)
+        let real = update([window(one, 11), window(two, 12)])
+        XCTAssertEqual(real.count, 2)
+        XCTAssertEqual(real.first?.id, initial.first?.id)
+        XCTAssertFalse(real.contains(where: \.reopenApplication))
+        let remaining = update([window(two, 12, minimized: true)], gone: [one])
+        XCTAssertEqual(remaining.map(\.id), [real[1].id])
+        XCTAssertFalse(remaining[0].reopenApplication)
+        XCTAssertEqual(update([], at: 1).first?.id, remaining[0].id)
+        ledger = WindowIdentity()
+        XCTAssertTrue(update([]).isEmpty)
+    }
 }

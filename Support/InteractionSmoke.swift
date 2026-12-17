@@ -17,7 +17,10 @@ struct InteractionSmoke {
         let panel = TaskbarPanel.make(display: Display(frame: display.frame,
             visible: display.visibleFrame.insetBy(dx: 30, dy: 115), primaryTop: display.frame.maxY))
         let view = panel.strip
-        let launcher = Launcher()
+        let suite = "local.windowbar.interaction." + UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        let launcher = Launcher(defaults: store)
         let pad = Launchpad(launcher: launcher)
         var model = WindowOrder<Int>()
         model.reconcile([1,2,3])
@@ -91,6 +94,7 @@ struct InteractionSmoke {
         ensure(model.slots.map(\.members) == [[3],[2],[1]] && clicks == 2, "dissolve only")
         print("PASS clicks, reorder, hover, release, compact mode, add to group, dissolve")
         let entries = launcher.applications(running: []).filter { $0.url.path.hasPrefix("/System/Applications/") }
+        store.set(entries.prefix(3).map { $0.url.path }, forKey: "launchpadFavorites")
         pad.toggle(from: panel, button: view, entries: entries)
         settle(0.15)
         ensure(pad.isVisible && pad.isKeyWindow, "launcher should have key focus")
@@ -98,21 +102,67 @@ struct InteractionSmoke {
         let fields = descendants(pad.contentView!)
         let search = fields.compactMap { $0 as? NSSearchField }.first!
         let next = fields.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "下一页" }!
-        let names = Set(entries.map(\.name))
-        let tiles = fields.compactMap { $0 as? NSButton }.filter { names.contains($0.title) }
-        let first = tiles.first!.title
+        let surface = fields.compactMap { $0 as? LaunchSurface }.first!
+        var tiles: [AppTile] { descendants(pad.contentView!).compactMap { $0 as? AppTile } }
+        func gridTiles() -> [AppTile] {
+            tiles.filter { !$0.isHidden && $0.accessibilityIdentifier().hasPrefix("app:") == true }
+        }
+        func favorites() -> [AppTile] {
+            tiles.filter { !$0.isHidden && $0.accessibilityIdentifier().hasPrefix("favorite:") == true }
+        }
+        ensure(favorites().count == 3, "favorite row")
+        let first = gridTiles().first!.title
         next.performClick(nil)
+        settle(0.22)
+        let secondPage = gridTiles().first!.title
+        ensure(secondPage != first && favorites().first?.title == entries[0].name, "paging")
+        func type(_ value: String) {
+            search.stringValue = value
+            pad.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        }
+        type("calculator")
+        ensure(gridTiles().count == 1 && favorites().isEmpty, "launcher search")
+        let editor = search.currentEditor() as! NSTextView
+        type("no-results")
+        editor.setMarkedText("cal'culator", selectedRange: NSRange(location: 11, length: 0),
+                             replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         settle()
-        ensure(tiles.first!.title != first, "paging")
-        search.stringValue = "calculator"
-        pad.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
-        ensure(tiles.filter { !$0.isHidden }.count == 1, "launcher search")
+        ensure(gridTiles().count == 1 && gridTiles().first?.entry?.url.lastPathComponent == "Calculator.app",
+               "marked text should update search before commit")
+        ensure(editor.hasMarkedText() && !pad.control(search, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))),
+               "input method should keep enter")
+        editor.unmarkText()
+        type("ca")
+        ensure(gridTiles().count >= 2 && gridTiles()[0].selected, "ranked selection")
+        _ = pad.control(search, textView: editor, doCommandBy: #selector(NSResponder.moveRight(_:)))
+        ensure(gridTiles()[1].selected, "keyboard selection")
+        type("missing-app-not-installed")
+        ensure(gridTiles().isEmpty && !next.isEnabled, "empty search")
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                       windowNumber: pad.windowNumber, context:nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
                       isARepeat:false, keyCode:53)!
         pad.sendEvent(key)
         settle()
+        ensure(pad.isVisible && search.stringValue.isEmpty && gridTiles().first?.title == secondPage, "escape restores grid")
+        let from = gridTiles()[1], name = from.title
+        let to = favorites().first!
+        from.beginDrag?()
+        ensure(surface.drop?(to.convert(CGPoint(x: 8, y: 40), to: surface), true) == true, "drop into favorites")
+        from.endDrag?(.move)
+        ensure(favorites().first?.title == name, "new favorite")
+        let destTile = gridTiles()[1]
+        let backToGrid = favorites().first!
+        backToGrid.beginDrag?()
+        ensure(surface.drop?(destTile.convert(CGPoint(x: 9, y: 44), to: surface), true) == true, "return to grid")
+        backToGrid.endDrag?(.move)
+        ensure(gridTiles()[1].title == name, "saved drop position")
+        pad.sendEvent(key)
+        settle()
         ensure(!pad.isVisible, "escape")
+        pad.toggle(from: panel, button: view, entries: entries)
+        settle()
+        ensure(gridTiles()[1].title == name, "order and page on reopen")
+        pad.dismiss()
         ensure(!panel.canBecomeKey && !panel.canBecomeMain, "bar stole focus")
         if Glass.useDock { ensure(view.nativeGlass && !panel.hasShadow, "Dock glass or shadow") }
         let tray = view.subviews.compactMap { $0 as? BarButton }.first { $0.item.id == .drawer }!
@@ -167,7 +217,62 @@ struct InteractionSmoke {
         settle()
         ensure(!view.subviews.compactMap { $0 as? BarButton }.contains { $0.hasGlassTitle }, "light title material")
         print("PASS native material, light/dark titles, click-through, badge updates, tray drop, return, dismiss")
+        let leftURL = entries[0].url, rightURL = entries[1].url
+        let pins = [leftURL, rightURL].map { BarItem(id: .pin($0), title: launcher.name($0), icon: launcher.icon($0)) }
+        let left = BarItem(id: .task(UUID()), title: "A", icon: pins[0].icon, active: true,
+                           windowKeys: "123-1", caption: .icon, applications: [leftURL])
+        let right = BarItem(id: .task(UUID()), title: "B", icon: pins[1].icon,
+                            windowKeys: "124-1", caption: .icon, applications: [rightURL])
+        func pinned(_ tasks: [BarItem]) {
+            panel.render(pins: pins, tasks: tasks, needsPermission: false, clock: BarItem(id: .clock), compact: false)
+            settle()
+        }
+        func pinButtons() -> [BarButton] {
+            view.subviews.compactMap { $0 as? BarButton }.filter { $0.item.buttonID.draggable }
+                .sorted { $0.frame.minX < $1.frame.minX }
+        }
+        pinned([])
+        let idle = pinButtons()
+        let idleWidth = panel.frame.width
+        let centers = idle.map { $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
+        var invoked: BarItem.ID?
+        var rightClick = false
+        view.invoke = { id, _, right in invoked = id; rightClick = right }
+        view.dragEnded = nil
+        func clickPin() {
+            send(.leftMouseDown, centers[0])
+            send(.leftMouseUp, centers[0])
+        }
+        clickPin()
+        ensure(invoked == .pin(leftURL), "closed pin launch")
+        pinned([right, left])
+        ensure(pinButtons().count == 2 && idle[0] === pinButtons()[0] && idle[1] === pinButtons()[1],
+               "reuse fixed buttons")
+        ensure(panel.frame.width == idleWidth && idle[0].item.active && idle[0].accessibilityIdentifier() == "123-1",
+               "fixed geometry and active window key")
+        clickPin()
+        ensure(invoked == left.id && !rightClick, "pinned window toggle")
+        send(.rightMouseDown, centers[0])
+        send(.rightMouseUp, centers[0])
+        ensure(invoked == left.id && rightClick, "pinned window menu")
+        var drop: (BarItem.ID, BarItem.ID, DropAction)?
+        view.dropped = { drop = ($0, $1, $2) }
+        send(.leftMouseDown, centers[0])
+        send(.leftMouseDragged, centers[1])
+        send(.leftMouseUp, centers[1])
+        ensure(drop?.0 == .pin(leftURL) && drop?.1 == .pin(rightURL) && drop?.2 == .after, "live pin order")
+        send(.leftMouseDown, centers[0])
+        send(.leftMouseDragged, centers[1])
+        settle(0.55)
+        ensure(idle[1].preview.count == 2, "pinned group preview")
+        send(.leftMouseUp, centers[1])
+        ensure(drop?.0 == left.id && drop?.1 == right.id && drop?.2 == .group, "live pin group")
+        pinned([])
+        clickPin()
+        ensure(invoked == .pin(leftURL) && !idle[0].item.active && idle[0].item.windowKeys == nil,
+               "pin recovers after last window exits")
+        print("PASS shared pin identity, clicks, right click, order, grouping, return to launch")
         panel.orderOut(nil)
-        print("PASS launchpad focus, next page, filtering, escape")
+        print("PASS launchpad focus, paging, search, IME, arrows, favorites, drag, escape, reopen")
     }
 }

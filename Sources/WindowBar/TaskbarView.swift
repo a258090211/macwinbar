@@ -55,7 +55,7 @@ final class TaskbarView: NSView {
     private var marker: CGFloat?
     private var dwell = HoverDrop<BarItem.ID>()
     private var timer: Timer?
-    private var drop: (BarItem.ID, DropAction)?
+    private var drop: (BarItem.ID, BarItem.ID, DropAction)?
     private var lastPoint = CGPoint.zero
     var isDragging: Bool { ghost != nil }
 
@@ -85,9 +85,9 @@ final class TaskbarView: NSView {
     // Dark appearance uses its own regular, black-tinted glass behind each title.
     // These plates are siblings, so they never intercept the button's drag events.
     private func updateTitlePlate(for button: BarButton) {
-        let id = button.item.id
+        let id = button.item.buttonID
         let task: Bool
-        switch id { case .task, .app: task = true; default: task = false }
+        switch button.item.id { case .task, .app: task = true; default: task = false }
         guard #available(macOS 26, *), task, !compact, !button.item.iconOnly, nativeGlass,
               effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua else {
             titlePlates.removeValue(forKey: id)?.removeFromSuperview()
@@ -109,20 +109,20 @@ final class TaskbarView: NSView {
         button.hasGlassTitle = true
     }
 
-    func render(pins: [BarItem], tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout, drawerBadge: String? = nil) {
+    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout, drawerBadge: String? = nil) {
         guard !isDragging else { return }
         if compact != layout.compact { compact = layout.compact; needsDisplay = true }
         var used = Set<BarItem.ID>()
         var lines: [CGFloat] = []
         func place(_ item: BarItem, x: CGFloat, width: CGFloat) {
-            used.insert(item.id)
+            used.insert(item.buttonID)
             let button: BarButton
-            if let existing = buttons[item.id] {
+            if let existing = buttons[item.buttonID] {
                 button = existing
                 button.item = item
             } else {
                 button = BarButton(item)
-                buttons[item.id] = button
+                buttons[item.buttonID] = button
                 addSubview(button)
             }
             button.compact = layout.compact
@@ -143,11 +143,6 @@ final class TaskbarView: NSView {
             place(BarItem(id: .permission, title: "启用窗口切换", help: "允许辅助功能后，可以逐个切换和排列窗口"),
                   x: end, width: layout.permissionWidth)
             end += layout.permissionWidth
-        }
-        for pin in pins.prefix(layout.pinCount) {
-            end += layout.gap
-            place(pin, x: end, width: layout.button)
-            end += layout.button
         }
         if !tasks.isEmpty { lines = [end + 6, layout.trailingStart - 7] }
         var start = layout.taskStart
@@ -197,7 +192,9 @@ final class TaskbarView: NSView {
 
     private func updateTarget(_ source: BarButton, at point: CGPoint) {
         let now = ProcessInfo.processInfo.systemUptime
-        let nearby = buttons.values.filter { $0.item.id.accepts(source.item.id) }
+        let nearby = buttons.values.filter {
+            source.item.canGroup(with: $0.item) || source.item.reorderIDs(with: $0.item) != nil
+        }
         let hit = nearby.first { $0.frame.contains(point) } ?? nearby.min {
             max(0, abs($0.frame.midX - point.x) - $0.frame.width / 2) <
             max(0, abs($1.frame.midX - point.x) - $1.frame.width / 2)
@@ -208,17 +205,19 @@ final class TaskbarView: NSView {
         if let hit, hit !== source, bounds.contains(point), hit.frame.insetBy(dx: -9, dy: -7).contains(point) {
             let x = point.x - hit.frame.minX
             let before = x < 4 || (x < hit.frame.width - 5 && source.frame.minX > hit.frame.minX)
-            insertion = before ? hit.frame.minX - 2 : hit.frame.maxX + 2
-            drop = (hit.item.id, before ? .before : .after)
-            if case .task = hit.item.id, hit.frame.contains(point), x >= 4, x < hit.frame.width - 5 {
-                candidate = hit.item.id
+            if let (from, to) = source.item.reorderIDs(with: hit.item) {
+                insertion = before ? hit.frame.minX - 2 : hit.frame.maxX + 2
+                drop = (from, to, before ? .before : .after)
+            }
+            if source.item.canGroup(with: hit.item), hit.frame.contains(point), x >= 4, x < hit.frame.width - 5 {
+                candidate = hit.item.buttonID
             }
         }
         if let drawer = buttons[.drawer] {
             let accepts = !source.item.isFolder && drawer.frame.contains(point)
             drawer.isHighlighted = accepts
             drawer.needsDisplay = true
-            if accepts { drop = (.drawer, .after); candidate = nil; insertion = nil }
+            if accepts { drop = (source.item.buttonID, .drawer, .after); candidate = nil; insertion = nil }
         }
         if dwell.candidate != candidate {
             timer?.invalidate()
@@ -236,7 +235,7 @@ final class TaskbarView: NSView {
         }
         let ready = dwell.ready(at: now)
         if let candidate, ready, let target = buttons[candidate] {
-            drop = (candidate, .group)
+            drop = (source.item.id, target.item.id, .group)
             if target.preview.isEmpty { target.preview = target.item.images + source.item.images }
         }
         ghost?.isHidden = ready
@@ -256,7 +255,7 @@ final class TaskbarView: NSView {
         marker = nil
         buttons.values.forEach { $0.needsDisplay = true }
         needsDisplay = true
-        if let (id, action) = drop { dropped?(source.item.id, id, action) }
+        if let (from, to, action) = drop { dropped?(from, to, action) }
         else if !bounds.contains(point), let window, !source.item.isFolder {
             dropOutside?(source.item.id, window.convertPoint(toScreen: convert(point, to: nil)))
         }

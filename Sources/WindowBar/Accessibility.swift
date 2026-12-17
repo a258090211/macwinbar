@@ -1,6 +1,14 @@
 import AppKit
 import ApplicationServices
 
+struct WindowControls: Equatable {
+    var main = false
+    var close = false
+    var minimize = false
+    var zoom = false
+    var independent: Bool { minimize || (close && zoom) }
+}
+
 struct TrackedWindow: Equatable {
     let element: AXUIElement
     let pid: pid_t
@@ -11,6 +19,9 @@ struct TrackedWindow: Equatable {
     var number: CGWindowID?
     var id = UUID()
     var available = true
+    // An application entry has no AX window to move, minimize or close.
+    var reopenApplication = false
+    var controls = WindowControls()
 }
 
 struct WindowSnapshot: Equatable {
@@ -65,6 +76,9 @@ enum AX {
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute, "AXFullScreen"
     ]
+    private static let fieldsWithControls = fields + [
+        kAXMainAttribute, kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute
+    ]
 
     struct WindowInfo {
         let role: String
@@ -73,6 +87,7 @@ enum AX {
         let frame: CGRect?
         let minimized: Bool?
         let fullScreen: Bool
+        var controls = WindowControls()
 
         var isTask: Bool {
             guard role == kAXWindowRole else { return false }
@@ -88,27 +103,37 @@ enum AX {
     }
 
     /// Read all fields in one message. A missing reply during an animation is not a closed window.
-    static func info(_ window: AXUIElement) -> WindowInfo? {
+    static func info(_ window: AXUIElement, readControls: Bool = false) -> WindowInfo? {
+        let attributes = readControls ? fieldsWithControls : fields
         var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(window, fields as CFArray, [], &values) == .success,
-              let attrs = values as? [Any], attrs.count == fields.count,
+        guard AXUIElementCopyMultipleAttributeValues(window, attributes as CFArray, [], &values) == .success,
+              let attrs = values as? [Any], attrs.count == attributes.count,
               let role = attrs[0] as? String else { return nil }
+        var controls = WindowControls()
+        if readControls {
+            // Unsupported attributes are returned as AXValue errors, not buttons.
+            func button(_ index: Int) -> Bool {
+                CFGetTypeID(attrs[index] as CFTypeRef) == AXUIElementGetTypeID()
+            }
+            controls = WindowControls(main: (attrs[7] as? NSNumber)?.boolValue == true,
+                                      close: button(8), minimize: button(9), zoom: button(10))
+        }
         return WindowInfo(role: role, subrole: attrs[1] as? String,
                           title: (attrs[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                           frame: rect(attrs[3], attrs[4]), minimized: (attrs[5] as? NSNumber)?.boolValue,
-                          fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false)
+                          fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false, controls: controls)
     }
 
-    static func snapshot(_ app: AXUIElement, pid: pid_t) -> WindowSnapshot? {
+    static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = false) -> WindowSnapshot? {
         guard let elements = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         var windows: [TrackedWindow] = []
         for window in elements {
             AXUIElementSetMessagingTimeout(window, windowTimeout)
-            guard let info = info(window) else { return nil }
+            guard let info = info(window, readControls: readControls) else { return nil }
             guard info.isTask else { continue }
             windows.append(TrackedWindow(element: window, pid: pid, title: info.title, frame: info.frame,
                                          minimized: info.minimized ?? false, fullScreen: info.fullScreen,
-                                         number: WindowServer.number(window)))
+                                         number: WindowServer.number(window), controls: info.controls))
         }
         return WindowSnapshot(windows: windows, focused: child(app, kAXFocusedWindowAttribute))
     }

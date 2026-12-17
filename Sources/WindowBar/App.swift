@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var avoidanceCheck: DispatchWorkItem?
     private var appearanceObserver: NSObjectProtocol?
     private var pending = [UUID: UUID]()
+    private var reopening = [UUID: UUID]()
     private lazy var launchpad = Launchpad(launcher: launcher)
     private var order = WindowOrder<UUID>()
     // The updater can pass the order of still-live AX windows without persisting document titles.
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        launcher.preload()
         actions.setFastSwitching(fastSwitching)
         actions.setPreciseFocus(preciseFocus)
         badges.changed = { [weak self] in self?.scheduleRender() }
@@ -241,7 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.order.drop(source, on: target, action: action)
                 case let (.task(id), .drawer):
                     if let slot = self.order.slot(id), !slot.isGroup,
-                       let url = self.targets(slot.members).first?.app.bundleURL { self.launcher.store(url, inDrawer: true) }
+                       let window = self.index.windows.first(where: { slot.members.contains($0.id) }),
+                       let url = self.index.apps.first(where: { $0.processIdentifier == window.pid })?.bundleURL {
+                        self.launcher.store(url, inDrawer: true)
+                    }
                 case let (.pin(url), .drawer): self.launcher.store(url, inDrawer: true)
                 case let (.pin(source), .pin(target)):
                     self.launcher.move(source, to: target, after: action == .after)
@@ -341,12 +346,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             names.prefix(2).joined(separator: " + ") + (members.count > 2 ? " 等" : "")
                         return BarItem(id: .task(slot.id), title: shortName, icon: icons.first,
                                        help: hint.joined(separator: "\n"), active: active && !minimized, minimized: minimized,
-                                       members: icons, windowKeys: identifier, badge: badge)
+                                       members: icons, windowKeys: identifier, badge: badge, applications: urls)
                     }
                     return BarItem(id: .task(slot.id), title: title, icon: icons.first,
                                    help: name == title ? title : "\(name)\n\(title)", active: active && !minimized,
                                    minimized: minimized, windowKeys: identifier,
-                                   caption: captions[first.id] ?? .icon, badge: badge)
+                                   caption: captions[first.id] ?? .icon, badge: badge, applications: urls)
                 }
             } else {
                 tasks = index.apps.filter { app in
@@ -354,7 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }.map { app in
                     BarItem(id: .app(app.processIdentifier), title: app.localizedName ?? "应用",
                             icon: app.bundleURL.map(launcher.icon), active: app.isActive, minimized: app.isHidden,
-                            caption: titleMode == .always ? .original : .icon)
+                            caption: titleMode == .always ? .original : .icon,
+                            applications: [app.bundleURL].compactMap { $0 })
                 }
             }
             panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock, compact: compact)
@@ -405,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func activate(_ slot: WindowOrder<UUID>.Slot, on panel: TaskbarPanel) {
+        if reopenWithdrawn(in: slot, on: panel) { return }
         let members = targets(slot.members)
         guard members.count == slot.members.count else { return }
         let displays = panels.map(\.display)
@@ -427,6 +434,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self?.finishGroupChange()
         }
+    }
+
+    // Opening a resident app through Launch Services sends it a reopen event.
+    // If it belongs to a workspace, wait for a real AX window before switching
+    // the rest of the group. A newer click cancels this deferred selection.
+    private func reopenWithdrawn(in slot: WindowOrder<UUID>.Slot, on panel: TaskbarPanel) -> Bool {
+        guard let window = index.windows.first(where: { slot.members.contains($0.id) && $0.reopenApplication }),
+              let app = index.apps.first(where: { $0.processIdentifier == window.pid }),
+              !app.isTerminated, let url = app.bundleURL else { return false }
+        launcher.open(url)
+        let request = UUID()
+        reopening[panel.scope] = request
+        func check(_ attempt: Int) {
+            guard reopening[panel.scope] == request else { return }
+            guard !app.isTerminated, let current = localSlot(slot.id, on: panel), current.members == slot.members else {
+                reopening[panel.scope] = nil
+                return
+            }
+            let members = targets(current.members)
+            if members.count == current.members.count, let target = members.first {
+                reopening[panel.scope] = nil
+                if current.isGroup { activate(current, on: panel) }
+                else { showSingle(target, on: panel, toggle: false) }
+                return
+            }
+            guard attempt < 10 else { reopening[panel.scope] = nil; return }
+            index.refresh(pid: window.pid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { check(attempt + 1) }
+        }
+        check(0)
+        return true
+    }
+
+    private func showSingle(_ target: WindowTarget, on panel: TaskbarPanel, toggle: Bool) {
+        if let active = panel.activeGroup, let group = localSlot(active, on: panel),
+           !toggle || index.focused != target.window.element {
+            groupChanges += 1
+            actions.selectGroup([target], others: targets(group.members), scope: panel.scope) {
+                [weak self] _ in self?.finishGroupChange()
+            }
+        } else { perform(toggle ? .toggle : .show, target.window) }
     }
 
     private func finishGroupChange() {
@@ -471,17 +519,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.perform(.show, member.window)
             }
         }
+        let paths = Set(index.windows.filter { slot.members.contains($0.id) }.compactMap { window in
+            index.apps.first { $0.processIdentifier == window.pid }?.bundleURL?.path
+        })
+        for url in launcher.visiblePins where paths.contains(url.path) {
+            menu.command("取消固定「" + launcher.name(url) + "」", symbol: "pin.slash") { [weak self] in
+                self?.launcher.toggle(url)
+            }
+        }
         menu.addItem(.separator())
         menu.command("拆散窗口组", symbol: "rectangle.split.2x1") { [weak self] in self?.dissolve(slot.id) }
         return menu
     }
 
     private func invoke(_ id: BarItem.ID, at button: NSView, panel: TaskbarPanel, right: Bool) {
+        reopening[panel.scope] = nil
         if id != .launcher, launchpad.isVisible { launchpad.dismiss() }
         if id != .drawer, drawer.isVisible { drawer.dismiss() }
         switch id {
         case .launcher:
-            launchpad.toggle(from: panel, button: button, entries: launcher.applications(running: index.apps))
+            if launchpad.isVisible { launchpad.dismiss() }
+            else { launchpad.toggle(from: panel, button: button, entries: launcher.applications(running: index.apps)) }
         case .permission:
             requestPermission()
         case .clock:
@@ -501,27 +559,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { launcher.folderMenu(url).above(button) }
         case .app(let pid):
             guard let app = index.apps.first(where: { $0.processIdentifier == pid }), let url = app.bundleURL else { return }
-            if right { appMenu(url).above(button) } else { launcher.open(url) }
+            if right { appMenu(url).above(button) }
+            else if app.isActive && !app.isHidden { app.hide() }
+            else { launcher.open(url) }
         case .task(let id):
             guard let slot = localSlot(id, on: panel) else { return }
             if slot.isGroup {
                 let members = targets(slot.members)
                 if right { groupMenu(slot, on: panel).above(button) }
-                else if pending[panel.scope] == nil, panel.activeGroup == id, let focused = index.focused, members.contains(where: { $0.window.element == focused }),
+                else if members.count == slot.members.count, pending[panel.scope] == nil, panel.activeGroup == id, let focused = index.focused, members.contains(where: { $0.window.element == focused }),
                         members.allSatisfy({ !$0.window.minimized && !$0.app.isHidden }) {
                     minimizeGroup(members, on: panel)
                 } else { activate(slot, on: panel) }
             } else if let target = targets(slot.members).first {
                 if right { windowMenu(target.window, on: panel.display).above(button) }
-                else if let active = panel.activeGroup, let group = localSlot(active, on: panel),
-                        index.focused != target.window.element {
-                    groupChanges += 1
-                    actions.selectGroup([target], others: targets(group.members), scope: panel.scope) {
-                        [weak self] _ in self?.finishGroupChange()
-                    }
-                } else { perform(.toggle, target.window) }
-            } else {
-                if let pid = index.windows.first(where: { slot.members.contains($0.id) })?.pid { index.refresh(pid: pid) }
+                else { showSingle(target, on: panel, toggle: true) }
+            } else if let window = index.windows.first(where: { slot.members.contains($0.id) }) {
+                if right, let url = index.apps.first(where: { $0.processIdentifier == window.pid })?.bundleURL {
+                    appMenu(url).above(button)
+                } else if !reopenWithdrawn(in: slot, on: panel) { index.refresh(pid: window.pid) }
             }
         case .overflow:
             let menu = NSMenu()
@@ -564,11 +620,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         drawer.open = { [weak self] entry in
             guard let self else { return }
             if case .task(let id) = entry.task {
-                guard let slot = self.order.slot(id), let target = self.targets(slot.members).first else {
-                    self.rescan()
-                    return
-                }
-                self.perform(.show, target.window)
+                if let slot = self.order.slot(id), let target = self.targets(slot.members).first {
+                    self.perform(.show, target.window)
+                } else { self.launcher.open(entry.url) }
             } else { self.launcher.open(entry.url) }
         }
         drawer.putBack = { [weak self] entry, point in

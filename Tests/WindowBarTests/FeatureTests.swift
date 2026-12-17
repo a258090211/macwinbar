@@ -42,14 +42,14 @@ final class FeatureTests: XCTestCase {
                 for count in [0, 1, 3, 15] {
                     let icons = Set((0..<count).filter { $0.isMultiple(of: 2) })
                     for restricted in [false, true] {
-                        let layout = StripLayout(screenWidth: CGFloat(width), pins: 15,
-                                                 preferredWidths: (0..<count).map { icons.contains($0) ? 48 : 196 },
+                        let layout = StripLayout(screenWidth: CGFloat(width),
+                                                 preferredWidths: Array(repeating: 40, count: 15) + (0..<count).map { icons.contains($0) ? 48 : 196 },
                                                  compact: compact, permission: restricted, drawer: true)
                         XCTAssertLessThanOrEqual(layout.width, CGFloat(width)-24)
-                        XCTAssertEqual(layout.widths.count+layout.overflow, count)
+                        XCTAssertEqual(layout.widths.count+layout.overflow, 15 + count)
                         if width > 460 { XCTAssertGreaterThan(layout.drawerWidth, 0) }
                         for (i, w) in layout.widths.enumerated() {
-                            XCTAssertTrue(compact ? w == 34 : icons.contains(i) ? w == 48 : w >= 100)
+                            XCTAssertTrue(compact ? w == 34 : i < 15 ? w == 40 : icons.contains(i - 15) ? w == 48 : w >= 100)
                         }
                     }
                 }

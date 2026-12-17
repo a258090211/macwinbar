@@ -90,7 +90,6 @@ struct Display: Equatable {
 /// on either side of the bar remains outside the window's hit region.
 struct StripLayout: Equatable {
     let compact: Bool
-    let pinCount: Int
     let visible: Int
     let overflow: Int
     let widths: [CGFloat]
@@ -105,7 +104,7 @@ struct StripLayout: Equatable {
     let drawerWidth: CGFloat
     static let more: CGFloat = 44
 
-    init(screenWidth: CGFloat, pins: Int, preferredWidths: [CGFloat], compact: Bool,
+    init(screenWidth: CGFloat, preferredWidths: [CGFloat], compact: Bool,
          permission: Bool, drawer: Bool = false) {
         let count = preferredWidths.count
         self.compact = compact
@@ -120,12 +119,8 @@ struct StripLayout: Equatable {
         let leading = margin + button + (permission ? permissionWidth + gap : 0)
         let desired = compact ? Array(repeating: button, count: count) : preferredWidths
         let minima = desired.map { min($0, 100) }
-        let first = minima.first ?? 0
-        let reserve = count == 0 ? 0 : first + (count > 1 ? Self.more + gap : 0)
-        let fitPins = Int((maxWidth - leading - trailing - reserve - 26) / (button + gap))
-        pinCount = min(pins, max(0, fitPins))
         let dividers: CGFloat = count == 0 ? 0 : 13
-        taskStart = leading + CGFloat(pinCount) * (button + gap) + dividers
+        taskStart = leading + dividers
         let available = max(0, maxWidth - taskStart - trailing - dividers)
         let total = minima.reduce(0, +) + CGFloat(max(0, count - 1)) * gap
         let reserveMore = total > available ? Self.more + gap : 0

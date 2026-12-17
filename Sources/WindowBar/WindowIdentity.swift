@@ -3,15 +3,19 @@ import AppKit
 /// One ledger per live process. A slot survives AX handle churn, but its action
 /// target must always be the currently observed handle. Titles are never keys.
 struct WindowIdentity {
+    private let reopenPID: pid_t?
+    private var lastFocus: UUID?
     private var records: [TrackedWindow] = []
     private var missingSince = [UUID: TimeInterval]()
     private var history = [CGWindowID: UUID]()
     var needsConfirmation: Bool { !missingSince.isEmpty }
-    var handles: Set<AXUIElement> { Set(records.map(\.element)) }
+    var handles: Set<AXUIElement> { Set(records.filter { !$0.reopenApplication }.map(\.element)) }
+
+    init(reopenPID: pid_t? = nil) { self.reopenPID = reopenPID }
 
     mutating func update(_ snapshot: WindowSnapshot, hidden: Bool, destroyed: Set<AXUIElement>,
                          server: [CGWindowID: WindowServer.Window]?, now: TimeInterval) -> WindowSnapshot {
-        let old = records.filter { !destroyed.contains($0.element) }
+        let old = records.filter { !$0.reopenApplication && !destroyed.contains($0.element) }
         var remaining = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
         var next = snapshot.windows
         var seen = Set<AXUIElement>()
@@ -66,6 +70,24 @@ struct WindowIdentity {
             previous.available = false
             next.append(previous)
             missing[previous.id] = since
+        }
+        // A resident app can withdraw its last window completely, including its
+        // WindowServer number. Keep the slot, never the dead action target.
+        if let pid = reopenPID {
+            if next.count <= 1, next.first?.available != true {
+                let prior = next.first ?? records.first(where: { $0.id == lastFocus }) ?? records.first
+                next = [TrackedWindow(element: AX.app(pid), pid: pid, title: "", frame: prior?.frame,
+                                      minimized: true, fullScreen: false, id: prior?.id ?? UUID(),
+                                      available: false, reopenApplication: true)]
+                missing.removeAll()
+            } else if let anchor = records.first, anchor.reopenApplication, !next.isEmpty {
+                let i = next.firstIndex { $0.element == snapshot.focused } ?? 0
+                next[i].id = anchor.id
+                if next[i].frame == nil || hidden || next[i].minimized {
+                    next[i].frame = anchor.frame ?? next[i].frame
+                }
+            }
+            if let focused = next.first(where: { $0.element == snapshot.focused }) { lastFocus = focused.id }
         }
         missingSince = missing
         let ids = Set(next.map(\.id))

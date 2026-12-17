@@ -43,6 +43,9 @@ extension NSMenu {
 
 final class Launcher {
     private let defaults: UserDefaults
+    let library: LaunchLibrary
+    private var catalog: [Entry]?
+    private var directoryDates: [Date?] = []
     private let key = "pinnedApplications"
     private let workspace = NSWorkspace.shared
     private let icons = NSCache<NSURL, NSImage>()
@@ -52,6 +55,7 @@ final class Launcher {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        library = LaunchLibrary(defaults: defaults)
         drawer = (defaults.stringArray(forKey: "drawerApps") ?? []).map { URL(fileURLWithPath: $0) }
             .filter { $0.pathExtension.lowercased() == "app" && FileManager.default.fileExists(atPath: $0.path) }
         icons.countLimit = 96
@@ -73,6 +77,10 @@ final class Launcher {
     }
 
     func name(_ url: URL) -> String {
+        Self.displayName(url)
+    }
+
+    private static func displayName(_ url: URL) -> String {
         let label = FileManager.default.displayName(atPath: url.path)
         return label.hasSuffix(".app") ? String(label.dropLast(4)) : label
     }
@@ -163,34 +171,64 @@ final class Launcher {
     struct Entry: Equatable {
         let url: URL
         let name: String
-        let running: Bool
+        var running: Bool
+        let search: LaunchSearch
 
-        func matches(_ query: String) -> Bool {
-            query.isEmpty || name.localizedStandardContains(query) ||
-                url.deletingPathExtension().lastPathComponent.localizedStandardContains(query)
+        init(url: URL, name: String, running: Bool) {
+            self.url = url
+            self.name = name
+            self.running = running
+            search = LaunchSearch(name: name, url: url)
+        }
+
+        func matches(_ query: String) -> Bool { search.rank(LaunchSearch.key(query)) != nil }
+    }
+
+    private static let roots = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                                "/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+
+    private static func dates() -> [Date?] {
+        roots.map { (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
+    }
+
+    private static func scan() -> [Entry] {
+        var found: [Entry] = []
+        for path in roots {
+            let urls = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path),
+                            includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+            for url in urls where isApplication(url) && url.path != Bundle.main.bundlePath {
+                found.append(Entry(url: url, name: displayName(url), running: false))
+            }
+        }
+        return found
+    }
+
+    func preload() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let dates = Self.dates()
+            let entries = Self.scan()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.catalog == nil else { return }
+                self.catalog = entries
+                self.directoryDates = dates
+            }
         }
     }
 
     func applications(running: [NSRunningApplication]) -> [Entry] {
+        let dates = Self.dates()
+        if catalog == nil || directoryDates != dates {
+            catalog = Self.scan()
+            directoryDates = dates
+        }
         let opened = Set(running.compactMap { $0.bundleURL?.path })
-        var seen = Set<String>()
-        var results: [Entry] = []
-        func append(_ url: URL) {
-            guard url.pathExtension.lowercased() == "app", url.path != Bundle.main.bundlePath,
-                  seen.insert(url.path).inserted else { return }
-            results.append(Entry(url: url, name: name(url), running: opened.contains(url.path)))
+        var results = catalog ?? []
+        var seen = Set(results.map { $0.url.path })
+        for url in pinned + running.compactMap(\.bundleURL)
+            where Self.isApplication(url) && url.path != Bundle.main.bundlePath && seen.insert(url.path).inserted {
+            results.append(Entry(url: url, name: name(url), running: false))
         }
-        pinned.forEach(append)
-        let pinnedCount = results.count
-        for path in ["/Applications", "/System/Applications", "/System/Applications/Utilities",
-                     "/Applications/Utilities", NSHomeDirectory() + "/Applications"] {
-            let urls = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path),
-                            includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-            urls.forEach(append)
-        }
-        running.compactMap(\.bundleURL).forEach(append)
-        return results.prefix(pinnedCount) + results.dropFirst(pinnedCount).sorted {
-            $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
+        for i in results.indices { results[i].running = opened.contains(results[i].url.path) }
+        return results.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

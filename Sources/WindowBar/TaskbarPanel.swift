@@ -65,14 +65,15 @@ class TaskbarPanel: NSPanel {
             display.compact = compact
             Glass.radius(display.barRadius, on: glass)
         }
-        let layout = StripLayout(screenWidth: display.visible.width, pins: pins.count,
-                                 preferredWidths: tasks.map(\.preferredWidth), compact: compact,
+        let items = BarItem.combined(pins: pins, tasks: tasks)
+        let layout = StripLayout(screenWidth: display.visible.width,
+                                 preferredWidths: items.map(\.preferredWidth), compact: compact,
                                  permission: needsPermission, drawer: drawer)
         let bar = display.bar(width: layout.width)
         expanded = CGRect(x: bar.minX, y: display.visible.minY, width: bar.width,
                           height: bar.height + display.bottomGap)
         applyFrame()
-        strip.render(pins: pins, tasks: tasks, needsPermission: needsPermission, clock: clock, layout: layout, drawerBadge: drawerBadge)
+        strip.render(tasks: items, needsPermission: needsPermission, clock: clock, layout: layout, drawerBadge: drawerBadge)
     }
 
     private func applyFrame() {

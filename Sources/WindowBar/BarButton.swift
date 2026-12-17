@@ -7,13 +7,6 @@ struct BarItem: Equatable {
         var draggable: Bool {
             switch self { case .pin, .task: return true; default: return false }
         }
-
-        func accepts(_ source: ID) -> Bool {
-            switch (self, source) {
-            case (.task, .task), (.pin, .pin): return true
-            default: return false
-            }
-        }
     }
     let id: ID
     var title = ""
@@ -25,6 +18,68 @@ struct BarItem: Equatable {
     var windowKeys: String? = nil
     var caption: WindowCaption = .original
     var badge: String? = nil
+    var applications: [URL] = []
+    private(set) var anchor: URL?
+
+    // Keep the same physical button when a launch shortcut acquires a live
+    // window. Clicks, hover grouping and AX still use the window's identity.
+    var buttonID: ID { anchor.map(ID.pin) ?? id }
+
+    /// Bind each visible pin to one local window in stable order. A standalone
+    /// window takes precedence over a workspace, even when the group has focus.
+    static func combined(pins: [BarItem], tasks: [BarItem]) -> [BarItem] {
+        guard !pins.isEmpty else { return tasks }
+        var firstWindow = [String: Int]()
+        var firstGroup = [String: Int]()
+        for (index, task) in tasks.enumerated() {
+            for url in task.applications {
+                let path = url.standardizedFileURL.path
+                if task.isFolder {
+                    if firstGroup[path] == nil { firstGroup[path] = index }
+                } else if firstWindow[path] == nil { firstWindow[path] = index }
+            }
+        }
+        var used = Set<Int>()
+        var seen = Set<String>()
+        var items: [BarItem] = []
+        for var pin in pins {
+            guard case let .pin(url) = pin.id else { continue }
+            let path = url.standardizedFileURL.path
+            guard seen.insert(path).inserted else { continue }
+            if let index = firstWindow[path] ?? firstGroup[path] {
+                // One group can contain several pinned applications.
+                guard used.insert(index).inserted else { continue }
+                var live = tasks[index]
+                live.anchor = url
+                live.badge = live.badge ?? pin.badge
+                items.append(live)
+            } else {
+                pin.caption = .icon
+                items.append(pin)
+            }
+        }
+        for (i, task) in tasks.enumerated() where !used.contains(i) { items.append(task) }
+        return items
+    }
+
+    func canGroup(with other: BarItem) -> Bool {
+        if case .task = id, case .task = other.id { return true }
+        return false
+    }
+
+    /// Dragging between two fixed positions changes the saved pin order.
+    /// A dwell always operates on the underlying windows instead.
+    func reorderIDs(with other: BarItem) -> (ID, ID)? {
+        if case .pin = buttonID, case .pin = other.buttonID { return (buttonID, other.buttonID) }
+        guard canGroup(with: other) else { return nil }
+        if let pinned = anchor ?? other.anchor {
+            guard !isFolder, !other.isFolder,
+                  applications.first?.path == pinned.path, other.applications.first?.path == pinned.path
+            else { return nil }
+        }
+        return (id, other.id)
+    }
+
     var label: String {
         let basic = help.isEmpty ? title : help
         return badge.map { basic + " · " + $0 } ?? basic
@@ -124,7 +179,7 @@ final class BarButton: NSButton {
     override func rightMouseDown(with event: NSEvent) { bar?.invoke?(item.id, self, true) }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        guard item.id.draggable else { super.mouseDown(with: event); return }
+        guard item.buttonID.draggable else { super.mouseDown(with: event); return }
         start = event.locationInWindow
         closePressed = item.isFolder && closeRect.contains(convert(event.locationInWindow, from: nil))
         isHighlighted = true

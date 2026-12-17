@@ -62,7 +62,7 @@ private final class StripGlassHost: NSView {
 }
 
 enum Glass {
-    static let launchpadRadius: CGFloat = 10
+    static let launchpadRadius: CGFloat = 15
     static var accessible: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
         NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast

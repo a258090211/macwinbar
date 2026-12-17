@@ -1,16 +1,23 @@
 import AppKit
 import ApplicationServices
 
+extension NSRunningApplication {
+    var isWeChat: Bool {
+        bundleIdentifier?.lowercased() == "com.tencent.xinwechat"
+    }
+}
+
 /// Each process has its own serial queue. A slow AX provider must not hold up the bar,
 /// a switch request, or observations from other processes.
 final class WindowSource {
     let app: NSRunningApplication
     private let pid: pid_t
     private let element: AXUIElement
+    private let isWeChat: Bool
     private let queue: DispatchQueue
     private var observer: AXObserver?
     private var scheduled = false
-    private var identity = WindowIdentity()
+    private var identity: WindowIdentity
     private var destroyed = Set<AXUIElement>()
     private var missingRounds = 0
     private var retryGeneration = 0
@@ -24,6 +31,8 @@ final class WindowSource {
         self.app = app
         self.publish = publish
         pid = app.processIdentifier
+        isWeChat = app.isWeChat
+        identity = WindowIdentity(reopenPID: isWeChat ? pid : nil)
         element = AX.app(pid)
         queue = DispatchQueue(label: "local.windowbar.watch.\(pid)", qos: .userInitiated)
         var token: AXObserver?
@@ -91,15 +100,22 @@ final class WindowSource {
             guard let self, !self.stopped else { return }
             self.dirty = false
             let prior = self.identity.handles
+            let previous = self.snapshot
             self.queue.async {
-                let result = AX.snapshot(self.element, pid: self.pid)
+                let result = AX.snapshot(self.element, pid: self.pid, readControls: self.isWeChat).map {
+                    self.isWeChat ? WeChatWindows.filter($0, previous: previous) : $0
+                }
                 let hasMissing = result.map { !prior.isSubset(of: Set($0.windows.map(\.element))) } ?? false
                 let server = hasMissing ? WindowServer.list(pid: self.pid) : nil
                 DispatchQueue.main.async {
                     guard !self.stopped else { return }
                     self.scheduled = false
-                    if let result {
-                        self.missedReads = 0
+                    if result == nil { self.retryMissedRead() } else { self.missedReads = 0 }
+                    // Some providers stop replying instead of returning an empty
+                    // list. Don't replace a healthy window on a single timeout.
+                    let unavailable = self.isWeChat &&
+                        (self.snapshot.windows.isEmpty || self.missedReads >= 3)
+                    if let result = result ?? (unavailable ? WindowSnapshot(windows: [], focused: nil) : nil) {
                         let snapshot = self.identity.update(result, hidden: self.app.isHidden,
                             destroyed: self.destroyed, server: server, now: ProcessInfo.processInfo.systemUptime)
                         self.destroyed.removeAll()
@@ -119,8 +135,6 @@ final class WindowSource {
                             self.snapshot = snapshot
                             self.publish(snapshot)
                         }
-                    } else {
-                        self.retryMissedRead()
                     }
                     if self.dirty { self.refresh() }
                 }
@@ -146,8 +160,15 @@ final class WindowIndex {
     func reconcile(rescan: Bool = false) {
         let workspace = NSWorkspace.shared
         let authorized = AXIsProcessTrusted()
-        let current = workspace.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated && $0 != .current
+        var current = workspace.runningApplications.filter {
+            ($0.activationPolicy == .regular || ($0.activationPolicy == .accessory && $0.isWeChat))
+                && !$0.isTerminated && $0 != .current
+        }
+        // A policy transition can temporarily omit a running app from the
+        // workspace list. Retain the same process, never a reused PID.
+        for app in apps where app.isWeChat && !app.isTerminated &&
+            !current.contains(where: { $0.processIdentifier == app.processIdentifier }) {
+            current.append(app)
         }
         let different = current != apps || authorized != trusted
         apps = current

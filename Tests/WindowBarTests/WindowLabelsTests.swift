@@ -90,10 +90,10 @@ final class WindowLabelsTests: XCTestCase {
 
     func testFitCapsOnlyLongLabelsAndKeepsIconsAndFolders() {
         let desired: [CGFloat] = [40, 72, 48, 104, 196, 196]
-        let wide = StripLayout(screenWidth: 1920, pins: 0, preferredWidths: desired,
+        let wide = StripLayout(screenWidth: 1920, preferredWidths: desired,
                                compact: false, permission: false, drawer: true)
         XCTAssertEqual(wide.widths, desired)
-        let narrow = StripLayout(screenWidth: 900, pins: 0, preferredWidths: desired,
+        let narrow = StripLayout(screenWidth: 900, preferredWidths: desired,
                                  compact: false, permission: false, drawer: true)
         XCTAssertEqual(narrow.overflow, 0)
         XCTAssertEqual(Array(narrow.widths.prefix(4)), [40, 72, 48, 104])

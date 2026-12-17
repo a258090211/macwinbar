@@ -43,13 +43,13 @@ final class LayoutTests: XCTestCase {
     }
 
     func testFolderIconsLeaveRoomForTitles() {
-        let mixed = StripLayout(screenWidth: 1920, pins: 2, preferredWidths: [154, 48, 154, 48, 154],
+        let mixed = StripLayout(screenWidth: 1920, preferredWidths: [40, 40, 154, 48, 154, 48, 154],
                                 compact: false, permission: false)
-        XCTAssertEqual(mixed.widths, [154, 48, 154, 48, 154])
-        let all = StripLayout(screenWidth: 620, pins: 0, preferredWidths: [48, 48, 48, 48],
+        XCTAssertEqual(mixed.widths, [40, 40, 154, 48, 154, 48, 154])
+        let all = StripLayout(screenWidth: 620, preferredWidths: [48, 48, 48, 48],
                               compact: false, permission: false)
         XCTAssertEqual(all.widths, [48, 48, 48, 48])
-        let compact = StripLayout(screenWidth: 620, pins: 0, preferredWidths: [154, 48, 154],
+        let compact = StripLayout(screenWidth: 620, preferredWidths: [154, 48, 154],
                                   compact: true, permission: false)
         XCTAssertEqual(compact.widths, [34, 34, 34])
     }
@@ -59,10 +59,10 @@ final class LayoutTests: XCTestCase {
             for compact in [false, true] {
                 for count in 1...20 {
                     let folders = Set((0..<count).filter { $0.isMultiple(of: 2) })
-                    let layout = StripLayout(screenWidth: CGFloat(width), pins: 2,
-                                             preferredWidths: (0..<count).map { folders.contains($0) ? 48 : 154 },
+                    let layout = StripLayout(screenWidth: CGFloat(width),
+                                             preferredWidths: [40, 40] + (0..<count).map { folders.contains($0) ? 48 : 154 },
                                              compact: compact, permission: false)
-                    XCTAssertEqual(layout.widths.count + layout.overflow, count)
+                    XCTAssertEqual(layout.widths.count + layout.overflow, count + 2)
                     XCTAssertLessThanOrEqual(layout.width, CGFloat(width) - 24)
                     let gaps = max(0, layout.visible - (layout.overflow == 0 ? 1 : 0))
                     let end = layout.taskStart + layout.widths.reduce(0, +) + CGFloat(gaps) * layout.gap
@@ -70,7 +70,8 @@ final class LayoutTests: XCTestCase {
                     XCTAssertEqual(end + 13, layout.trailingStart)
                     for (index, size) in layout.widths.enumerated() {
                         if compact { XCTAssertEqual(size, 34) }
-                        else if folders.contains(index) { XCTAssertEqual(size, 48) }
+                        else if index < 2 { XCTAssertEqual(size, 40) }
+                        else if folders.contains(index - 2) { XCTAssertEqual(size, 48) }
                         else { XCTAssertTrue((100...154).contains(size)) }
                     }
                 }
@@ -84,12 +85,12 @@ final class LayoutTests: XCTestCase {
                 for pins in [0, 2, 20] {
                     for count in [0, 1, 3, 8, 19, 50] {
                         for permission in [true, false] {
-                            let layout = StripLayout(screenWidth: CGFloat(width), pins: pins,
-                                                     preferredWidths: Array(repeating: 196, count: count),
+                            let layout = StripLayout(screenWidth: CGFloat(width),
+                                                     preferredWidths: Array(repeating: 40, count: pins) + Array(repeating: 196, count: count),
                                                      compact: compact, permission: permission)
-                            XCTAssertEqual(layout.visible + layout.overflow, count)
+                            XCTAssertEqual(layout.visible + layout.overflow, pins + count)
                             XCTAssertLessThanOrEqual(layout.width, CGFloat(width) - 24)
-                            XCTAssertTrue(layout.widths.allSatisfy { compact ? $0 == 34 : $0 >= 100 })
+                            XCTAssertTrue(layout.widths.enumerated().allSatisfy { i, w in compact ? w == 34 : (i < pins ? w == 40 : w >= 100) })
                             let end = layout.taskStart + layout.widths.reduce(0, +) + CGFloat(layout.visible) * layout.gap
                                 + (layout.overflow > 0 ? StripLayout.more : 0)
                             XCTAssertLessThanOrEqual(end, layout.trailingStart)
@@ -98,8 +99,8 @@ final class LayoutTests: XCTestCase {
                 }
             }
         }
-        let normal = StripLayout(screenWidth: 1920, pins: 2, preferredWidths: Array(repeating: 196, count: 5), compact: false, permission: false)
-        let small = StripLayout(screenWidth: 1920, pins: 2, preferredWidths: Array(repeating: 196, count: 5), compact: true, permission: false)
+        let normal = StripLayout(screenWidth: 1920, preferredWidths: [40, 40] + Array(repeating: 196, count: 5), compact: false, permission: false)
+        let small = StripLayout(screenWidth: 1920, preferredWidths: [40, 40] + Array(repeating: 196, count: 5), compact: true, permission: false)
         XCTAssertLessThan(small.width, normal.width / 2)
     }
 }
