@@ -144,6 +144,11 @@ struct Preview {
             drawer.appearance = window.appearance
             drawer.toggle(from: floating, at: button, entries: rows)
         }
+        let join = SplitJoinButton()
+        if args.contains("join") {
+            join.ignoresMouseEvents = true
+            join.present(on: sample, bar: floating.frame, count: 3, extending: false)
+        }
         if args.contains("hover") {
             strip.subviews.compactMap { $0 as? BarButton }.first(where: { $0.item.isFolder })?.hovering = true
         }
@@ -155,6 +160,7 @@ struct Preview {
         capture.arguments = ["-x","-R",region,args[3]]
         try capture.run()
         capture.waitUntilExit()
+        join.orderOut(nil)
         launchpad.dismiss()
         drawer.dismiss()
         window.orderOut(nil)

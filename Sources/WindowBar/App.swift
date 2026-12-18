@@ -71,11 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let slot = self?.order.containing(key), slot.isGroup else { return nil }
             return slot.id
         }
-        split.join = { [weak self] left, right in
-            guard let self, let a = self.order.containing(left), let b = self.order.containing(right),
-                  !a.isGroup, !b.isGroup else { return }
-            self.drop(b.id, on: a.id, action: .group)
-            self.scheduleRender()
+        split.grouping = { [weak self] keys in self?.order.splitGroupPlan(keys) }
+        split.join = { [weak self] keys in
+            guard let self, let plan = self.order.splitGroupPlan(keys), let slot = self.order.slot(plan.target),
+                  self.canGroup(Set(slot.members + plan.additions)), let key = keys.first else { return }
+            self.edit(plan.extending ? "已加入窗口组" : "已创建窗口组", on: self.host(for: key)) {
+                $0.groupSplitWindows(keys)
+            }
         }
         actions.setFastSwitching(fastSwitching)
         actions.setPreciseFocus(preciseFocus)
@@ -278,9 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let panel else { return }
                 self?.hover(button, entered: entered, on: panel)
             }
-            panel.strip.openMembers = { [weak self, weak panel] button in
-                guard let panel, case .task(let id) = button.item.id else { return }
-                self?.openMembers(id, on: panel)
+            panel.strip.ungroup = { [weak self, weak panel] button in
+                guard let self, let panel, case .task(let id) = button.item.id,
+                      let slot = self.order.slot(id), slot.isGroup else { return }
+                self.extract(Set(slot.members), from: id, on: panel)
             }
             panel.strip.pressBegan = { [weak self, weak panel] source in
                 guard let self else { return }
@@ -432,7 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                         let count = members.filter { $0.0.minimized || apps[$0.0.pid]?.isHidden == true }.count
                         let linked = slot.members.contains(where: split.isLinked) ? " · 分屏联动" : ""
-                        let hint = ["窗口组 · 共 \(labels.count) 扇，本屏 \(members.count) 扇，已收起 \(count) 扇" + linked] + labels + ["悬停预览，拖动调整成员"]
+                        let hint = ["窗口组 · 共 \(labels.count) 扇，本屏 \(members.count) 扇，已收起 \(count) 扇" + linked] + labels + ["悬停预览，拖动调整成员，点右上角拆分窗口组"]
                         let names = members.map { apps[$0.0.pid]?.localizedName ?? $0.1 }
                         let shortName = Set(names).count == 1 ? "\(names[0]) × \(members.count)" :
                             names.prefix(2).joined(separator: " + ") + (members.count > 2 ? " 等" : "")
@@ -1097,7 +1100,7 @@ private extension AppDelegate {
     func extract(_ ids: Set<UUID>, from source: UUID, on panel: TaskbarPanel) {
         let drawer = targets(Array(ids)).filter { $0.app.bundleURL.map(launcher.inDrawer) == true }.count
         let whole = (order.slot(source)?.members.count ?? 0) - ids.count < 2
-        let text = drawer > 0 ? "已移出，\(drawer) 扇窗口回到应用抽屉" : (whole ? "已拆散窗口组" : "已移出窗口组")
+        let text = drawer > 0 ? "已移出，\(drawer) 扇窗口回到应用抽屉" : (whole ? "已拆分窗口组" : "已移出窗口组")
         edit(text, on: panel) { $0.separate(ids, from: source) }
     }
 
@@ -1141,7 +1144,7 @@ private extension AppDelegate {
             }
         }
         menu.addItem(.separator())
-        menu.command("拆散窗口组", symbol: "rectangle.split.2x1") { [weak self] in
+        menu.command("拆分窗口组", symbol: "rectangle.split.2x1") { [weak self] in
             self?.extract(Set(slot.members), from: id, on: panel)
         }
         return menu

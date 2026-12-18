@@ -13,7 +13,7 @@ final class TaskbarView: NSView {
     var invoke: ((BarItem.ID, NSView, Bool) -> Void)?
     var dropped: ((BarItem.ID, BarItem.ID, DropAction) -> Void)?
     var hoverGroup: ((BarButton, Bool) -> Void)?
-    var openMembers: ((BarButton) -> Void)?
+    var ungroup: ((BarButton) -> Void)?
     var pressBegan: ((BarButton) -> Void)?
     var groupDrop: ((BarButton, CGPoint, BarButton?) -> UUID?)?
     var dragBegan: (() -> Void)?

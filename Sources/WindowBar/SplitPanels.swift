@@ -292,34 +292,77 @@ final class SplitPicker: SplitOverlay {
     }
 }
 
+/// Draw the symbol and title as a single centered run. A borderless
+/// NSButton otherwise puts the image flush against the capsule's edge.
+private final class JoinControl: NSButton {
+    private var hovered = false { didSet { needsDisplay = true } }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func viewDidHide() { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        let blue = NSColor(srgbRed: 0.07, green: 0.36, blue: 0.81, alpha: 1)
+        let fill = isHighlighted || Glass.accessible ? blue.shadow(withLevel: 0.21) :
+            (hovered ? blue.highlight(withLevel: 0.09) : blue)
+        (fill ?? blue).setFill()
+        path.fill()
+        let rim = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        NSColor.white.withAlphaComponent(hovered ? 0.48 : 0.24).setStroke()
+        rim.stroke()
+
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                                                         .foregroundColor: NSColor.white]
+        let label = title as NSString
+        let size = label.size(withAttributes: attributes)
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            .applying(.init(paletteColors: [.white]))
+        let icon = image?.withSymbolConfiguration(config)
+        let leading = icon.map { $0.size.width + 6 } ?? 0
+        let x = floor(bounds.midX - (leading + size.width) / 2)
+        let y = bounds.midY + (isHighlighted ? 1 : 0)
+        if let icon {
+            let origin = CGPoint(x: x, y: floor(y - icon.size.height / 2))
+            icon.draw(in: CGRect(origin: origin, size: icon.size), from: .zero,
+                      operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        label.draw(at: CGPoint(x: x + leading, y: floor(y - size.height / 2)), withAttributes: attributes)
+    }
+}
+
 final class SplitJoinButton: SplitOverlay {
     var join: (() -> Void)?
-    private let button = NSButton()
+    private let button = JoinControl()
     init() {
-        super.init(title: "与分屏搭档成组")
-        let size = CGSize(width: 90, height: 36)
-        button.frame = CGRect(origin: .zero, size: size)
+        super.init(title: "分屏窗口成组")
         button.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
-        button.imagePosition = .imageLeading
-        button.title = " 成组"
         button.isBordered = false
-        button.font = .systemFont(ofSize: 14, weight: .medium)
-        button.contentTintColor = .controlAccentColor
         button.target = self
         button.action = #selector(accept)
-        button.toolTip = "将两个分屏窗口合为一组，保留当前布局"
-        button.setAccessibilityLabel("与分屏搭档成组")
-        setContentSize(size)
-        contentView = Glass.wrap(button, radius: 18)
+        button.setAccessibilityIdentifier("split-join")
+        button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                              owner: button))
+        contentView = button
         hasShadow = true
     }
     @objc private func accept() { join?() }
 
-    func present(on display: Display, bar: CGRect) {
+    static func label(count: Int, extending: Bool) -> String {
+        extending ? "加入分屏窗口组" : "将 \(count) 扇分屏窗口成组"
+    }
+
+    func present(on display: Display, bar: CGRect, count: Int, extending: Bool) {
+        let label = Self.label(count: count, extending: extending)
+        button.title = extending ? "加入组" : "成组"
+        button.toolTip = label + "，保留当前布局"
+        button.setAccessibilityLabel(label)
         let slot = display.bar(width: bar.width)
-        let fits = slot.maxX + 108 <= display.visible.maxX
-        show(CGRect(x: fits ? slot.maxX + 10 : floor(slot.midX - 45),
-                    y: fits ? floor(slot.midY - 18) : slot.maxY + 8, width: 90, height: 36))
+        let width: CGFloat = extending ? 96 : 82
+        let fits = slot.maxX + width + 18 <= display.visible.maxX
+        show(CGRect(x: fits ? slot.maxX + 10 : floor(slot.midX - width / 2),
+                    y: fits ? floor(slot.midY - 17) : slot.maxY + 8, width: width, height: 34))
     }
 }
 

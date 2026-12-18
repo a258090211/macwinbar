@@ -39,8 +39,12 @@ struct InteractionSmoke {
             if case let .task(a) = from, case let .task(b) = to { model.drop(a, on: b, action: action) }
         }
         view.dragEnded = { render() }
-        var disclosure = 0
-        view.openMembers = { _ in disclosure += 1 }
+        var ungrouped = 0
+        view.ungroup = { button in
+            guard case let .task(id) = button.item.id else { return }
+            model.dissolve(id)
+            ungrouped += 1
+        }
         view.invoke = { _,_,_ in clicks += 1 }
         render()
         panel.orderFrontRegardless()
@@ -86,13 +90,25 @@ struct InteractionSmoke {
         send(.leftMouseDown, center(0))
         send(.leftMouseUp, center(0))
         ensure(clicks == 2 && model.slots.count == 1, "compact group center must not dissolve")
-        let group = button(0)
-        group.hovering = true
-        let close = group.convert(CGPoint(x: group.bounds.maxX - 8, y: group.isFlipped ? 8 : group.bounds.maxY - 8), to: nil)
-        send(.leftMouseDown, close)
-        send(.leftMouseUp, close)
-        settle()
-        ensure(model.slots.map(\.members) == [[3,2,1]] && clicks == 2 && disclosure == 1, "disclose without dismantling")
+        let grouped = model
+        for small in [true, false] {
+            compact = small
+            render()
+            settle()
+            let group = button(0)
+            group.hovering = true
+            let corner = group.convert(CGPoint(x: group.bounds.maxX - 8, y: group.isFlipped ? 8 : group.bounds.maxY - 8), to: nil)
+            send(.leftMouseDown, corner)
+            send(.leftMouseUp, center(0))
+            ensure(model == grouped && clicks == 2, "corner release outside should cancel")
+            send(.leftMouseDown, corner)
+            send(.leftMouseUp, corner)
+            ensure(model.slots.map(\.members) == [[3],[2],[1]] && clicks == 2, "corner must only ungroup")
+            model.undo(grouped)
+        }
+        ensure(ungrouped == 2 && model == grouped, "undo split group")
+        compact = true
+        render()
         do {
             let popover = GroupPanel()
             let first = model.slots[0].id
@@ -130,7 +146,12 @@ struct InteractionSmoke {
                     context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
                 popover.sendEvent(evt)
             }
+            func ghost() -> GroupDragPreview? {
+                NSApp.windows.compactMap { $0 as? GroupDragPreview }.first(where: \.isVisible)
+            }
             event(.leftMouseDown, centerRow)
+            event(.leftMouseDragged, CGPoint(x: centerRow.x + 2, y: centerRow.y))
+            ensure(ghost() == nil, "preview before drag threshold")
             event(.leftMouseUp, centerRow)
             if case .show(let key) = command { ensure(key == sample[0], "wrong row") }
             else { ensure(false, "member select") }
@@ -148,8 +169,17 @@ struct InteractionSmoke {
             command = nil
             event(.leftMouseDown, centerRow)
             let outside = CGPoint(x: 90, y: popover.frame.height + 32)
+            let beforeOutside = CGPoint(x: outside.x, y: outside.y - 26)
+            event(.leftMouseDragged, beforeOutside)
+            guard let shadow = ghost() else { ensure(false, "no member drag preview"); return }
+            let firstOrigin = shadow.frame.origin
+            ensure(shadow.card.entry == card.entry && shadow.card.preview == nil &&
+                   shadow.level > popover.level && shadow.ignoresMouseEvents && !shadow.canBecomeKey &&
+                   shadow.alphaValue > 0.4 && shadow.alphaValue < 1, "non-interactive icon fallback")
             event(.leftMouseDragged, outside)
+            ensure(ghost() === shadow && shadow.frame.minY == firstOrigin.y + 26, "preview did not follow pointer")
             event(.leftMouseUp, outside)
+            ensure(ghost() == nil && card.alphaValue == 1, "release left ghost behind")
             if case .extract(let key) = command { ensure(key == sample[0], "wrong extraction") }
             else { ensure(false, "drop out of panel") }
             command = nil
@@ -175,7 +205,7 @@ struct InteractionSmoke {
             event(.leftMouseDragged, target)
             popover.cancelOperation(nil)
             event(.leftMouseUp, target)
-            ensure(command == nil && !view.isDragging && button(1).preview.isEmpty, "drag cancelled")
+            ensure(command == nil && !view.isDragging && button(1).preview.isEmpty && ghost() == nil, "drag cancelled")
             let originalNumber = popover.windowNumber
             var undone = 0
             popover.edited("已移出窗口组") { undone += 1 }
@@ -257,6 +287,14 @@ struct InteractionSmoke {
                 let frames = previews().compactMap { $0.preview?.size }
                 ensure(frames.count == 2 && frames[0].width > frames[0].height && frames[1].width < frames[1].height,
                        "same-title previews mismatched")
+                let source = previews()[0]
+                let grip = source.convert(CGPoint(x: 32, y: 32), to: nil)
+                event(.leftMouseDown, grip)
+                event(.leftMouseDragged, outside)
+                ensure(ghost()?.card.preview === source.preview && ghost()?.card.entry.id == sample[0], "wrong drag image")
+                popover.cancelOperation(nil)
+                event(.leftMouseUp, outside)
+                ensure(ghost() == nil, "escape left preview open")
                 popover.refresh(Array(samples.reversed()))
                 ensure(previews().compactMap { $0.preview?.size } == Array(frames.reversed()), "stale preview after reorder")
                 var mismatch = samples[0]
@@ -273,7 +311,7 @@ struct InteractionSmoke {
             model.dissolve(second)
             model.reconcile([1,2,3])
             render()
-            print("PASS clicks, dwell, compact group disclosure, thumbnail grid, selection, drag in/out, transfer, reorder, undo, scroll and Esc")
+            print("PASS clicks, dwell, compact and regular ungroup, thumbnail grid, moving drag preview, selection, drag in/out, transfer, reorder, undo, scroll and Esc")
         }
         let entries = launcher.applications(running: []).filter { $0.url.path.hasPrefix("/System/Applications/") }
         store.set(entries.prefix(3).map { $0.url.path }, forKey: "launchpadFavorites")

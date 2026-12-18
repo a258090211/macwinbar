@@ -27,6 +27,45 @@ final class WindowOrderTests: XCTestCase {
         XCTAssertEqual(order.slots.map(\.members), [[3], [4], [2], [1], [5]])
     }
 
+    func testSplitGroupKeepsCellOrderAndExtendsTheSameSlot() throws {
+        var order = WindowOrder<Int>()
+        order.reconcile([9, 2, 4, 3, 1])
+        let original = order
+        XCTAssertFalse(try XCTUnwrap(order.splitGroupPlan([1, 2, 3])).extending)
+        order.groupSplitWindows([1, 2, 3])
+        XCTAssertEqual(order.slots.map(\.members), [[9], [4], [1, 2, 3]])
+        let group = try XCTUnwrap(order.containing(1)).id
+        let prior = order
+        let plan = try XCTUnwrap(order.splitGroupPlan([2, 4, 3, 1]))
+        XCTAssertTrue(plan.canAutoJoin(4))
+        XCTAssertFalse(plan.canAutoJoin(3))
+        order.groupSplitWindows([2, 4, 3, 1])
+        XCTAssertEqual(order.slot(group)?.members, [1, 2, 3, 4])
+        XCTAssertNil(order.splitGroupPlan([4, 2, 1]))
+        order.undo(prior)
+        XCTAssertEqual(order, prior)
+        order.undo(original)
+        XCTAssertEqual(order, original)
+    }
+
+    func testSplitGroupCannotTakeOverAnotherGroupOrPartiallyCommit() throws {
+        var order = WindowOrder<Int>()
+        order.reconcile([1, 2, 3, 4, 5, 6])
+        order.form([1, 2])
+        order.form([4, 5])
+        let before = order
+        for keys in [[1], [3, 3], [1, 3], [1, 2, 4, 5], [1, 2, 3, 4], [1, 2, 3, 7]] {
+            XCTAssertNil(order.splitGroupPlan(keys))
+            order.groupSplitWindows(keys)
+            XCTAssertEqual(order, before)
+        }
+        XCTAssertFalse(try XCTUnwrap(order.splitGroupPlan([1, 2, 3, 6])).canAutoJoin(6))
+        XCTAssertTrue(try XCTUnwrap(order.splitGroupPlan([1, 3, 2])).canAutoJoin(3))
+        order.groupSplitWindows([1, 2, 3])
+        order.groupSplitWindows([2, 6, 1])
+        XCTAssertEqual(order.slots.map(\.members), [[1, 2, 3, 6], [4, 5]])
+    }
+
     func testClosingMembersKeepsOnlyLiveWindows() {
         var order = WindowOrder<String>()
         order.reconcile(["a","b","c"])

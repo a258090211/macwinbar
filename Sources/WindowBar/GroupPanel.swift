@@ -238,7 +238,49 @@ final class GroupCard: NSButton {
     }
 }
 
-/// Hover never takes focus. Explicit disclosure and an accepted edit keep
+/// A cursor image is clipped by macOS and can be replaced when crossing
+/// windows. Keep the miniature in a mouse-transparent panel above the grid.
+final class GroupDragPreview: NSPanel {
+    let card: GroupCard
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(_ source: GroupCard, owner: GroupPanel) {
+        let rect = CGRect(x: 0, y: 0, width: 154, height: 118)
+        card = GroupCard(source.entry, owner: owner, frame: rect)
+        super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        isOpaque = false
+        backgroundColor = .clear
+        alphaValue = 0.82
+        hasShadow = true
+        animationBehavior = .none
+        level = .init(rawValue: owner.level.rawValue + 1)
+        collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace, .fullScreenNone]
+        card.preview = source.preview
+        card.setAccessibilityElement(false)
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        card.layer?.cornerRadius = 12
+        card.layer?.masksToBounds = true
+        contentView = card
+    }
+
+    func follow(_ point: CGPoint) {
+        let area = NSScreen.screens.first(where: { $0.frame.contains(point) })?.frame
+        var x = point.x + 12, y = point.y + 12
+        if let area {
+            if x + frame.width > area.maxX { x = point.x - frame.width - 12 }
+            if y + frame.height > area.maxY { y = point.y - frame.height - 12 }
+        }
+        setFrameOrigin(CGPoint(x: x.rounded(), y: y.rounded()))
+        if !isVisible { orderFrontRegardless() }
+    }
+}
+
+/// Hover never takes focus. Explicit preview and an accepted edit keep
 /// the same panel open, including when the pointer was released outside it.
 final class GroupPanel: NSPanel {
     enum Command {
@@ -267,6 +309,7 @@ final class GroupPanel: NSPanel {
     private var destination: Command?
     private var dragPoint = CGPoint.zero
     private weak var draggingCard: GroupCard?
+    private var dragPreview: GroupDragPreview?
     private var canPreview = false
     private var thumbnailTask: Task<Void, Never>?
     private var visibleSources = Set<ThumbnailSource>()
@@ -421,6 +464,7 @@ final class GroupPanel: NSPanel {
                 guard !Task.isCancelled, let self, self.isVisible, self.visibleSources.contains(source),
                       let card = self.cards.first(where: { $0.entry.thumbnail == source }) else { return }
                 card.preview = NSImage(cgImage: image, size: .zero)
+                if self.draggingCard === card { self.dragPreview?.card.preview = card.preview }
             }
         }
     }
@@ -551,20 +595,13 @@ final class GroupPanel: NSPanel {
                 escapeMonitor = TaskbarView.watchEscape { [weak self] in self?.cancelOperation(nil) }
             }
             card.alphaValue = 0.38
-            let hand = NSCursor.closedHand
-            let icon = card.entry.image
-            let image = NSImage(size: CGSize(width: 50, height: 48), flipped: true) { _ in
-                icon.draw(in: CGRect(x: 14, y: 12, width: 36, height: 36), from: .zero,
-                          operation: .sourceOver, fraction: 0.9, respectFlipped: true, hints: nil)
-                hand.image.draw(in: CGRect(origin: .zero, size: hand.image.size), from: .zero,
-                                operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                return true
-            }
-            NSCursor(image: image, hotSpot: hand.hotSpot).push()
+            dragPreview = GroupDragPreview(card, owner: self)
+            NSCursor.closedHand.push()
         }
         dragPoint = point
         let key = card.entry.id
         let screen = convertPoint(toScreen: point)
+        dragPreview?.follow(screen)
         let bar = host.strip
         let target = bar.memberTarget(at: screen, excluding: anchor)
         let center = target.flatMap { $0.1 == nil ? $0.0 : nil }
@@ -654,6 +691,8 @@ final class GroupPanel: NSPanel {
         draggingCard?.cancelPress()
         draggingCard?.alphaValue = 1
         draggingCard = nil
+        dragPreview?.orderOut(nil)
+        dragPreview = nil
         NSCursor.pop()
         for card in cards { card.insertion = nil }
         destination = nil

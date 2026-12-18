@@ -339,14 +339,14 @@ struct SplitPair {
     let screen: UInt32
     let left: UUID
     let right: UUID
-    let beforeLeft: CGRect
-    let beforeRight: CGRect
+    let beforeLeft: CGRect?
+    let beforeRight: CGRect?
     var layout: SplitLayout
     var leftMin: CGFloat = 1
     var rightMin: CGFloat = 1
 
     var members: [UUID] { [left, right] }
-    func before(_ key: UUID) -> CGRect { key == left ? beforeLeft : beforeRight }
+    func before(_ key: UUID) -> CGRect? { key == left ? beforeLeft : beforeRight }
 
     func resized(to boundary: CGFloat?) -> SplitLayout {
         SplitLayout(area: layout.area, boundary: boundary, leftMin: leftMin, rightMin: rightMin)

@@ -39,7 +39,8 @@ final class SplitController {
     private let launcher: Launcher
     var targets: ([UUID]) -> [WindowTarget] = { _ in [] }
     var group: (UUID) -> UUID? = { _ in nil }
-    var join: (UUID, UUID) -> Void = { _, _ in }
+    var grouping: ([UUID]) -> WindowOrder<UUID>.SplitGroup? = { _ in nil }
+    var join: ([UUID]) -> Void = { _ in }
 
     private var panels = [TaskbarPanel]()
     private var displays: [Display] { panels.map(\.display) }
@@ -58,7 +59,7 @@ final class SplitController {
     private let notice = SplitNotice()
     private let picker = SplitPicker()
     private let shortcut = SplitJoinButton()
-    private var shortcutPair: UUID?
+    private var shortcutLink: UUID?
     private var hideShortcut: DispatchWorkItem?
     // An accepted frame can outlive its mouse gesture, never a stop/restart.
     private var session = UUID()
@@ -73,7 +74,7 @@ final class SplitController {
         var hitTitleBar = false
         var cancelled = false
         var moved = false
-        var detached: CGRect?
+        let prior: Tile?
     }
 
     private struct Tile {
@@ -81,6 +82,7 @@ final class SplitController {
         let area: CGRect
         var frame: CGRect
         let original: CGRect?
+        var participating = true
     }
 
     private struct Peer {
@@ -93,6 +95,7 @@ final class SplitController {
         let key: UUID
         let zone: SnapZone
         let automatic: Bool
+        let newcomer: Bool
         let display: Display
         let original: CGRect
         var frame: CGRect
@@ -115,8 +118,8 @@ final class SplitController {
         picker.dismissed = { [weak self] in self?.choosing = nil }
         picker.choose = { [weak self] key in self?.choose(key) }
         shortcut.join = { [weak self] in
-            guard let self, let link = links.first(where: { $0.id == self.shortcutPair }) else { return }
-            self.groupPair(link)
+            guard let self, let link = links.first(where: { $0.id == self.shortcutLink }) else { return }
+            self.groupLayout(link)
         }
     }
 
@@ -150,8 +153,8 @@ final class SplitController {
             else { remove(link); continue }
             let missing = Set(link.members).subtracting(live)
             if !missing.isEmpty { detach(missing, from: link); continue }
-            if shortcutPair == link.id {
-                if canGroup(link) { locateShortcut(for: link) }
+            if shortcutLink == link.id {
+                if let plan = grouping(link.members) { locateShortcut(for: link, extending: plan.extending) }
                 else { dismissShortcut() }
             }
         }
@@ -207,10 +210,20 @@ final class SplitController {
         install(remaining)
     }
 
+    private func tile(for key: UUID, at frame: CGRect) -> Tile? {
+        guard let tile = tiles[key], SplitLayout.close(tile.frame, frame) else { return nil }
+        return tile
+    }
+
     private func retire(_ participants: [UUID]) {
+        // A smaller template can displace a window without moving it. It
+        // still needs its own drag-out size, but must no longer auto-fill.
         for key in participants {
-            if let prior = link(for: key) { remove(prior) }
-            tiles[key] = nil
+            if let prior = link(for: key) {
+                remove(prior, forget: false)
+                for member in prior.members { tiles[member]?.participating = false }
+            }
+            tiles[key]?.participating = false
         }
     }
 
@@ -219,7 +232,7 @@ final class SplitController {
     private func link(for key: UUID) -> SplitLink? { links.first { $0.members.contains(key) } }
 
     private func remove(_ link: SplitLink, forget: Bool = true) {
-        if shortcutPair == link.id { dismissShortcut() }
+        if shortcutLink == link.id { dismissShortcut() }
         for divider in link.dividers.values { divider.dismiss() }
         if forget {
             for key in link.members { tiles[key] = nil }
@@ -269,7 +282,9 @@ final class SplitController {
               w.available, !w.reopenApplication, !w.minimized, !w.fullScreen,
               topEnabled || link(for: w.id) != nil || tiles[w.id] != nil else { return }
         let gesture = SnapDrag(start: start, frame: hit.frame)
-        drag = Drag(gesture: gesture, key: w.id, number: hit.number)
+        // Freeze the window's own record before any link can be rebuilt.
+        let prior = tile(for: w.id, at: hit.frame)
+        drag = Drag(gesture: gesture, key: w.id, number: hit.number, prior: prior)
 
         // macOS clamps an already aligned title bar at the menu bar. A straight
         // upward drag can reach the trigger before the frame moves at all.
@@ -304,15 +319,11 @@ final class SplitController {
         }
         if CGEventSource.keyState(.combinedSessionState, key: 53) { d.cancelled = true }
         let layout = topEnabled && !d.cancelled ? d.gesture.update(pt, screens: displays) : nil
-        let paired = link(for: d.key)
-        if !d.moved && (layout != nil || paired != nil || tiles[d.key] != nil),
+        if !d.moved && (layout != nil || d.prior != nil || tiles[d.key] != nil),
            let row = WindowServer.surfaces()?.first(where: { $0.number == d.number }),
            d.gesture.moved(to: row.frame, pointer: pt) {
             d.moved = true
-            if let tile = tiles.removeValue(forKey: d.key), SplitLayout.close(tile.frame, d.gesture.original) {
-                d.detached = tile.original
-            }
-            if let paired { detach([d.key], from: paired) }
+            detach(d.key)
         }
         drag = d
         let zone = layout?.selection(at: pt)
@@ -330,31 +341,52 @@ final class SplitController {
         }
         let armed = bar.isVisible
         clearDrag()
-        if d.moved, armed, let zone, let screen = layout?.display {
-            let ticket = request
-            // A title-bar drag may still own the AX frame at mouse-up.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
-                guard let self, self.request == ticket, self.displays.contains(screen),
-                      let target = self.targets([d.key]).first,
-                      let row = WindowServer.surfaces()?.first(where: { $0.number == d.number && $0.layer == 0 }),
-                      row.belongs(to: target.window), NSEvent.pressedMouseButtons & 1 == 0 else { return }
-                self.snap(target, from: row.frame, original: d.detached ?? d.gesture.original,
-                          zone: zone, on: screen, automatic: true)
+        let selection = armed ? zone : nil
+        guard (d.moved && selection != nil) || d.prior?.original != nil,
+              let display = displays.first(where: { $0.flipped($0.frame).contains(pt) }) else { return }
+        finishDrag(d, at: pt, zone: selection, on: display, ticket: request)
+    }
+
+    private func finishDrag(_ drag: Drag, at point: CGPoint, zone: SnapZone?, on display: Display,
+                            ticket: UUID, attempt: Int = 0) {
+        // A title-bar drag can still own the AX frame at mouse-up. Wait for
+        // WindowServer, then validate the same window on every preflight.
+        let delays = [0.035, 0.035, 0.065, 0.11]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+            guard let self, self.request == ticket, self.displays.contains(display),
+                  NSEvent.pressedMouseButtons & 1 == 0,
+                  let target = self.targets([drag.key]).first, !target.app.isHidden,
+                  !target.window.minimized, !target.window.fullScreen,
+                  let row = WindowServer.surfaces()?.first(where: { $0.number == drag.number && $0.layer == 0 }),
+                  row.belongs(to: target.window) else { return }
+            if !drag.moved {
+                // A quick pull may finish before the first changed frame was polled.
+                guard drag.gesture.moved(to: row.frame, pointer: point) else { return }
+                self.detach(drag.key)
             }
-        } else if let old = d.detached, let target = targets([d.key]).first,
-                  let surface = WindowServer.surfaces()?.first(where: { $0.number == d.number && $0.belongs(to: target.window) }),
-                  let destination = displays.first(where: { $0.flipped($0.frame).contains(pt) }) {
-            let rect = SplitLayout.detached(old.size, at: pt, grab: d.gesture.grab, in: destination.workArea)
-            let item = SplitMove(target: target, from: surface.frame, to: rect)
-            actions.placeSplit([item]) { [weak self] _ in self?.refresh([target]) }
+            if let zone {
+                self.snap(target, from: row.frame, original: drag.prior?.original ?? drag.gesture.original,
+                          zone: zone, on: display, automatic: true, newcomer: drag.prior?.participating != true)
+            } else if let old = drag.prior?.original {
+                let rect = SplitLayout.detached(old.size, at: point, grab: drag.gesture.grab, in: display.workArea)
+                let item = SplitMove(target: target, from: row.frame, to: rect)
+                self.actions.placeSplit([item]) { [weak self] result in
+                    guard let self, self.request == ticket else { return }
+                    if result == .stale && attempt + 1 < delays.count {
+                        self.finishDrag(drag, at: point, zone: nil, on: display, ticket: ticket, attempt: attempt + 1)
+                    } else {
+                        self.refresh([target])
+                    }
+                }
+            }
         }
     }
 
     private func snap(_ target: WindowTarget, from: CGRect, original: CGRect, zone: SnapZone,
-                      on display: Display, automatic: Bool) {
+                      on display: Display, automatic: Bool, newcomer: Bool = false) {
         let frame = zone.frame(in: display.workArea)
-        let anchor = Anchor(key: target.window.id, zone: zone, automatic: automatic, display: display,
-                            original: original, frame: frame, ticket: request, session: session)
+        let anchor = Anchor(key: target.window.id, zone: zone, automatic: automatic, newcomer: newcomer,
+                            display: display, original: original, frame: frame, ticket: request, session: session)
         placeAnchor(anchor, target: target, from: from)
     }
 
@@ -408,7 +440,9 @@ final class SplitController {
         let display = anchor.display
         let area = display.workArea
         guard let surfaces = WindowServer.surfaces(), let screen = displays.firstIndex(of: display) else { return }
-        let candidates = targets(tiles.keys.filter { $0 != anchor.key && tiles[$0]?.screen == display.screenID })
+        let candidates = targets(tiles.keys.filter {
+            $0 != anchor.key && tiles[$0]?.participating == true && tiles[$0]?.screen == display.screenID
+        })
         var peers = [Peer]()
         for row in surfaces where row.layer == 0 {
             guard let other = candidates.first(where: { row.belongs(to: $0.window) }),
@@ -453,7 +487,13 @@ final class SplitController {
                 self.tiles[move.target.window.id] = Tile(screen: display.screenID, area: area,
                                                          frame: move.to, original: move.original)
             }
-            self.install(SplitLink(screen: display.screenID, grid: grid, slots: slots))
+            let link = SplitLink(screen: display.screenID, grid: grid, slots: slots)
+            if anchor.newcomer, self.request == anchor.ticket,
+               self.grouping(link.members)?.canAutoJoin(anchor.key) == true {
+                self.join(link.members)
+            }
+            link.suggestOnFirstShow = true
+            self.install(link)
         }
     }
 
@@ -502,23 +542,22 @@ final class SplitController {
               let item = targets([key]).first, let row = WindowServer.surfaces()?.first(where: { $0.belongs(to: item.window) }),
               let screen = displays.firstIndex(of: anchor.display),
               Display.owner(of: row.frame, among: displays) == screen else { return }
-        pair(anchor, with: Peer(target: item, from: row.frame, original: tiles[key]?.original ?? row.frame))
+        pair(anchor, with: Peer(target: item, from: row.frame, original: tile(for: key, at: row.frame)?.original ?? row.frame))
     }
 
     private func pair(_ anchor: Anchor, with peer: Peer, replacing: [UUID] = []) {
         let left = anchor.side == .left
         let key = peer.target.window.id
-        let before = peer.original ?? peer.from
         let pair = SplitPair(screen: anchor.display.screenID, left: left ? anchor.key : key,
-                             right: left ? key : anchor.key, beforeLeft: left ? anchor.original : before,
-                             beforeRight: left ? before : anchor.original, layout: anchor.layout,
+                             right: left ? key : anchor.key, beforeLeft: left ? anchor.original : peer.original,
+                             beforeRight: left ? peer.original : anchor.original, layout: anchor.layout,
                              leftMin: left ? anchor.minimumWidth : 1, rightMin: left ? 1 : anchor.minimumWidth)
         attach(pair, start: left ? [anchor.frame, peer.from] : [peer.from, anchor.frame], anchor: anchor,
-               focus: anchor.automatic ? anchor.key : key, replacing: replacing, canRestore: peer.original != nil)
+               focus: anchor.automatic ? anchor.key : key, replacing: replacing)
     }
 
     private func attach(_ pair: SplitPair, start: [CGRect], anchor: Anchor, focus: UUID,
-                        replacing: [UUID], canRestore: Bool, retry: Bool = true) {
+                        replacing: [UUID], retry: Bool = true) {
         let members = targets(pair.members)
         guard members.count == 2 else { return }
         let moves = [
@@ -532,10 +571,9 @@ final class SplitController {
             if result == .applied {
                 self.retire(replacing)
                 guard pair.members.allSatisfy({ self.link(for: $0) == nil }) else { return }
-                self.install(pair, resuming: !canRestore)
+                self.install(pair)
             } else if retry, case let .limited(index, width) = result, let p = self.adjustLimit(pair, index, width) {
-                self.attach(p, start: start, anchor: anchor, focus: focus, replacing: replacing,
-                            canRestore: canRestore, retry: false)
+                self.attach(p, start: start, anchor: anchor, focus: focus, replacing: replacing, retry: false)
             } else if anchor.automatic {
                 self.notice.present(in: anchor.display.flipped(anchor.layout[anchor.side.opposite]))
             } else {
@@ -567,7 +605,7 @@ final class SplitController {
             let layout = SplitLayout(area: display.workArea, boundary: left.maxX)
             guard SplitLayout.close(left, layout[.left]), SplitLayout.close(right, layout[.right]) else { continue }
             install(SplitPair(screen: display.screenID, left: ids[0], right: ids[1],
-                              beforeLeft: left, beforeRight: right, layout: layout), resuming: true)
+                              beforeLeft: nil, beforeRight: nil, layout: layout), resuming: true)
             return true
         }
         return false
@@ -580,13 +618,13 @@ final class SplitController {
         link.minimums = [0: CGSize(width: pair.leftMin, height: 1), 1: CGSize(width: pair.rightMin, height: 1)]
         for (i, key) in link.slots {
             tiles[key] = Tile(screen: pair.screen, area: grid.area, frame: grid.frames[i],
-                              original: resuming ? nil : pair.before(key))
+                              original: pair.before(key))
         }
         install(link)
     }
 
     private func install(_ link: SplitLink) {
-        guard !link.dividers.isEmpty, let screen = displays.first(where: { $0.screenID == link.screen }) else { return }
+        guard let screen = displays.first(where: { $0.screenID == link.screen }) else { return }
         links.append(link)
         updateMonitor()
         position(link, on: screen)
@@ -666,12 +704,15 @@ final class SplitController {
                 if covered { divider.dismiss() }
                 else if !divider.isVisible { divider.orderFrontRegardless() }
             }
-            if link.dividers.values.contains(where: \.isVisible) {
+            // Disjoint cells (for example opposite corners) can form a
+            // group even though they have no shared edge to draw.
+            let separated = link.dividers.isEmpty && visible.count == link.slots.count
+            if separated || link.dividers.values.contains(where: \.isVisible) {
                 if link.suggestOnFirstShow {
                     link.suggestOnFirstShow = false
                     suggestGroup(link)
                 }
-            } else if shortcutPair == link.id { dismissShortcut() }
+            } else if shortcutLink == link.id { dismissShortcut() }
         }
     }
 
@@ -747,35 +788,31 @@ final class SplitController {
         }
     }
 
-    private func canGroup(_ link: SplitLink) -> Bool {
-        link.members.count == 2 && link.members.allSatisfy { group($0) == nil }
-    }
-
-    private func groupPair(_ link: SplitLink) {
+    private func groupLayout(_ link: SplitLink) {
         dismissShortcut()
-        guard canGroup(link) else { return }
-        join(link.members[0], link.members[1])
+        guard links.contains(where: { $0 === link }), grouping(link.members) != nil else { return }
+        join(link.members)
     }
 
     private func suggestGroup(_ link: SplitLink) {
-        guard canGroup(link), link.dividers.values.contains(where: \.isVisible) else { return }
-        shortcutPair = link.id
-        locateShortcut(for: link)
+        guard let plan = grouping(link.members) else { return }
+        shortcutLink = link.id
+        locateShortcut(for: link, extending: plan.extending)
         hideShortcut?.cancel()
         let hide = DispatchWorkItem { [weak self] in self?.dismissShortcut() }
         hideShortcut = hide
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: hide)
     }
 
-    private func locateShortcut(for link: SplitLink) {
+    private func locateShortcut(for link: SplitLink, extending: Bool) {
         guard let panel = panels.first(where: { $0.display.screenID == link.screen }) else { return }
-        shortcut.present(on: panel.display, bar: panel.frame)
+        shortcut.present(on: panel.display, bar: panel.frame, count: link.members.count, extending: extending)
     }
 
     private func dismissShortcut() {
         hideShortcut?.cancel()
         hideShortcut = nil
-        shortcutPair = nil
+        shortcutLink = nil
         if shortcut.isVisible { shortcut.orderOut(nil) }
     }
 
@@ -800,7 +837,7 @@ final class SplitController {
                       let i = displays.firstIndex(of: display), Display.owner(of: row.frame, among: displays) == i else { return }
                 cancelGesture()
                 let zone = SnapZone(template: .halves, index: side == .left ? 0 : 1)
-                snap(target, from: row.frame, original: tiles[key]?.original ?? row.frame,
+                snap(target, from: row.frame, original: tile(for: key, at: row.frame)?.original ?? row.frame,
                      zone: zone, on: display, automatic: false)
             }
         }
@@ -808,9 +845,10 @@ final class SplitController {
     }
 
     private func addControls(to menu: NSMenu, link: SplitLink) {
-        if canGroup(link) {
-            menu.command("与分屏搭档成组", symbol: "square.on.square") { [weak self, weak link] in
-                if let link { self?.groupPair(link) }
+        if let plan = grouping(link.members) {
+            let title = SplitJoinButton.label(count: link.members.count, extending: plan.extending)
+            menu.command(title, symbol: "square.on.square") { [weak self, weak link] in
+                if let link { self?.groupLayout(link) }
             }
         }
         let reset: String

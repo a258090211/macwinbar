@@ -7,6 +7,15 @@ final class SplitTests: XCTestCase {
     private let left = Display(frame: CGRect(x: -1440, y: 200, width: 1440, height: 900),
         visible: CGRect(x: -1440, y: 230, width: 1440, height: 845), primaryTop: 1080, screenID: 2)
 
+    func testMissingOriginalOnOneSideKeepsTheOtherWindowsSize() {
+        let left = UUID(), right = UUID()
+        let original = CGRect(x: 353, y: 277, width: 717, height: 440)
+        let pair = SplitPair(screen: 1, left: left, right: right, beforeLeft: nil, beforeRight: original,
+                             layout: SplitLayout(area: display.workArea))
+        XCTAssertNil(pair.before(left))
+        XCTAssertEqual(pair.before(right), original)
+    }
+
     func testTwoHalvesAlwaysFillUsableArea() {
         for screen in [display, left] {
             let area = screen.workArea

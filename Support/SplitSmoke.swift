@@ -64,10 +64,8 @@ struct SplitSmoke {
             guard let slot = order.containing(key), slot.isGroup else { return nil }
             return slot.id
         }
-        controller.join = { a,b in
-            guard let first = order.containing(a), let second = order.containing(b) else { return }
-            order.drop(second.id, on: first.id, action: .group)
-        }
+        controller.grouping = { order.splitGroupPlan($0) }
+        controller.join = { order.groupSplitWindows($0) }
         controller.update(panels: [panel], enabled: true)
         func command(_ title: String, for members: [UUID]) throws {
             let menu = NSMenu()
@@ -193,7 +191,7 @@ struct SplitSmoke {
         for i in 1...118 { divider.handle.adjust?(CGPoint(x: display.workArea.midX + CGFloat(i), y: display.workArea.midY)) }
         try until("resize to latest") { frames() == [changed[.left],changed[.right]] && divider.frame.midX == changed.boundary }
         guard let join: NSButton = find(overlay(SplitJoinButton.self)?.contentView, where: {
-            $0.accessibilityLabel() == "与分屏搭档成组"
+            $0.accessibilityIdentifier() == "split-join" && $0.title == "成组"
         }) else { throw Failure(message: "join button absent") }
         try checkHit(join)
         join.performClick(nil)
@@ -219,7 +217,7 @@ struct SplitSmoke {
             }
         }
         controller.update(panels: [panel], enabled: true, topEnabled: false)
-        controller.join(keys[0], keys[1])
+        controller.join(keys)
         try command("靠右，选择搭档", for: [keys[0]])
         try until("grouped picker") { overlay(SplitPicker.self) != nil }
         try pickerKey(125, "\u{f701}")
@@ -256,6 +254,8 @@ struct SplitSmoke {
         print("PASS top preview/exit, all zones, release, chooser, Esc, independent pair, minimum width, 118 resize requests, group, dissolve, equalize, minimize/resume, restore, menu with bar off, grouped split, drag away")
 
         controller.update(panels: [panel], enabled: true)
+        order.reconcile(allKeys)
+        let groupID = order.slots[0].id
         let allElements = controller.targets(allKeys).map(\.window.element)
         func allFrames() -> [CGRect] { allElements.compactMap { AX.frame($0) } }
         func dropFixture(_ i: Int, _ template: SnapTemplate, _ slot: Int) throws {
@@ -306,18 +306,39 @@ struct SplitSmoke {
         let upLeft = CGPoint(x: area.midX - 106, y: area.midY - 87)
         let downRight = CGPoint(x: area.midX + 89, y: area.midY + 115)
         let limits = Dictionary(uniqueKeysWithValues: (0..<4).map { ($0, CGSize(width: 280, height: 150)) })
+        // Distinct originals catch swaps or reuse of another member's size.
+        try moveFixture(2, to: allFrames()[2].insetBy(dx: -23, dy: -16))
+        try moveFixture(3, to: allFrames()[3].insetBy(dx: -39, dy: -32))
         let previous = allFrames()
         let thirds = SnapTemplate.thirds.frames(in: display.workArea)
         try dropFixture(2, .thirds, 1)
         try until("reflow only known pair") {
             allFrames() == [thirds[2], thirds[0], thirds[1], previous[3]] && verifyGrid(SplitGrid(.thirds, in: area))
         }
+        guard order.slot(groupID)?.members == Array(allKeys.prefix(3)), overlay(SplitJoinButton.self) == nil else {
+            throw Failure(message: "third participant did not join existing pair")
+        }
         var columns = try resize(SplitGrid(.thirds, in: area), .column, upLeft)
         columns = try resize(columns, .secondColumn, CGPoint(x: area.minX, y: 0), minimums: limits)
         try command("三列等分", for: [keys[0]])
         try until("three equal columns") { verifyGrid(SplitGrid(.thirds, in: area)) }
+        order.dissolve(groupID)
+        controller.update(panels: [panel], enabled: true)
         for template in [SnapTemplate.mainLeft, .mainRight] {
             try dropFixture(2, template, 1)
+            try until("three-window grouping affordance") { verifyGrid(SplitGrid(template, in: area)) }
+            guard order.slots.count == 4, let control: NSButton = find(overlay(SplitJoinButton.self)?.contentView, where: {
+                $0.accessibilityIdentifier() == "split-join" && $0.title == "成组"
+            }) else { throw Failure(message: "missing explicit three-window grouping") }
+            if template == .mainRight {
+                let framesBefore = allFrames()
+                try checkHit(control)
+                control.performClick(nil)
+                guard order.slots.count == 2, let slot = order.containing(keys[0]),
+                      Set(slot.members) == Set(allKeys.prefix(3)), allFrames() == framesBefore else {
+                    throw Failure(message: "manual grouping did not include exactly three")
+                }
+            }
             var main = try resize(SplitGrid(template, in: area), .column, upLeft)
             main = try resize(main, .row, downRight)
             main = try resize(main, .row, nil)
@@ -325,11 +346,16 @@ struct SplitSmoke {
         }
         print("PASS both third cuts, middle minimum, main-left and main-right vertical and short horizontal dividers")
         let grid = SnapTemplate.quarters.frames(in: display.workArea)
+        let priorGroup = order.containing(keys[0])!
         try dropFixture(3, .quarters, 3)
         try until("fill all four") {
             let actual = allFrames()
             return actual[3] == grid[3] && grid.allSatisfy(actual.contains)
         }
+        try until("fourth participant joins same group") {
+            order.slot(priorGroup.id)?.members == priorGroup.members + [allKeys[3]] && overlay(SplitJoinButton.self) == nil
+        }
+        print("PASS auto-join third and fourth, explicit three-window grouping, no regroup on resize")
         var four = try resize(SplitGrid(.quarters, in: area), .row, upLeft)
         four = try resize(four, .column, downRight)
         four = try resize(four, .center, CGPoint(x: area.minX + 92, y: area.maxY - 80), minimums: limits)
@@ -338,11 +364,18 @@ struct SplitSmoke {
         print("PASS four-way row/column/center drag, two-axis limits and reset")
         let occupied = allFrames()
         let swap = grid.firstIndex(of: occupied[2])!
+        order.dissolve(priorGroup.id)
+        controller.update(panels: [panel], enabled: true)
         try dropFixture(3, .quarters, swap)
         try until("swap occupied tile without disturbing neighbors") {
             var expected = occupied
             expected.swapAt(2, 3)
             return allFrames() == expected
+        }
+        try until("explicit four-window group") { overlay(SplitJoinButton.self) != nil && order.slots.count == 4 }
+        try command("将 4 扇分屏窗口成组", for: [keys[0]])
+        guard order.slots.count == 1, Set(order.slots[0].members) == Set(allKeys) else {
+            throw Failure(message: "four-way context menu")
         }
         // Pull a corner into the free space of its own cell. The remaining
         // row and column must still have usable handles, with no center grip.
@@ -371,6 +404,27 @@ struct SplitSmoke {
             }
         }
         print("PASS drag a corner out, preserve remaining row and column, resize without moving the detached window")
+        let priorThree = allFrames()
+        let third = priorThree[2]
+        let handle = CGPoint(x: third.midX, y: third.minY + 16)
+        let thirdTarget = controller.targets([allKeys[2]])[0]
+        _ = AXUIElementPerformAction(thirdTarget.window.element, kAXRaiseAction as CFString)
+        try until("settled third participant") {
+            let hit = WindowServer.surfaces()?.first(where: { $0.frame.contains(handle) })
+            return hit?.belongs(to: thirdTarget.window) == true && hit?.frame == third
+        }
+        let position = CGPoint(x: handle.x - 44, y: handle.y + (third.minY == area.minY ? 72 : -72))
+        controller.beginDrag(at: handle)
+        // Release before the compositor presents the first movement sample.
+        controller.sample(at: position, released: true)
+        try moveFixture(2, to: third.offsetBy(dx: -44, dy: third.minY == area.minY ? 72 : -72))
+        let expectedThird = SplitLayout.detached(previous[2].size, at: position, grab: CGPoint(x: 0.5, y: 16), in: area)
+        try until("third original after reflow and swap") {
+            var wanted = priorThree
+            wanted[2] = expectedThird
+            return allFrames() == wanted && order.slots.count == 1
+        }
+        print("PASS distinct original sizes for third and fourth after reflow, swap, resize and immediate release")
         let wide = SnapTemplate.wideLeft.frames(in: display.workArea)
         try dropFixture(2, .wideLeft, 0)
         try until("link uneven columns") {

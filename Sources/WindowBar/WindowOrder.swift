@@ -44,6 +44,39 @@ struct WindowOrder<Key: Hashable>: Equatable {
         move(keys.subtracting(first.members), to: first.id)
     }
 
+    struct SplitGroup: Equatable {
+        let target: UUID
+        let extending: Bool
+        let additions: [Key]
+
+        func canAutoJoin(_ newcomer: Key) -> Bool {
+            extending && additions == [newcomer]
+        }
+    }
+
+    /// Only extend a group already shared by at least two participants.
+    /// Never take a member from a different group or merge groups implicitly.
+    func splitGroupPlan(_ keys: [Key]) -> SplitGroup? {
+        guard keys.count >= 2, Set(keys).count == keys.count else { return nil }
+        let owners = keys.compactMap(containing)
+        guard owners.count == keys.count else { return nil }
+        let grouped = owners.filter(\.isGroup)
+        if let first = grouped.first {
+            guard grouped.count >= 2, grouped.count < keys.count,
+                  grouped.allSatisfy({ $0.id == first.id }) else { return nil }
+            return SplitGroup(target: first.id, extending: true, additions: keys.filter { !first.members.contains($0) })
+        }
+        return SplitGroup(target: owners[0].id, extending: false, additions: Array(keys.dropFirst()))
+    }
+
+    mutating func groupSplitWindows(_ keys: [Key]) {
+        guard let plan = splitGroupPlan(keys) else { return }
+        // Preserve an existing group's order. Append new windows in cell order.
+        for key in plan.additions {
+            if let source = containing(key) { drop(source.id, on: plan.target, action: .group) }
+        }
+    }
+
     mutating func move(_ keys: Set<Key>, to id: UUID) {
         guard !keys.isEmpty, let target = slot(id), keys.isDisjoint(with: target.members) else { return }
         let ordered = slots.flatMap(\.members).filter(keys.contains)
