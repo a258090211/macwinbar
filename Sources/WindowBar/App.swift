@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let actions = WindowActions()
     private let launcher = Launcher()
     private lazy var split = SplitController(index: index, actions: actions, launcher: launcher)
-    private var edgeSplit = !UserDefaults.standard.bool(forKey: "disableEdgeSplit")
+    private var topSplit = !UserDefaults.standard.bool(forKey: "disableEdgeSplit")
     private let dock = DockMode()
     private let updates = AppUpdates()
     private let badges = DockBadges()
@@ -460,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock, compact: compact)
         }
         refreshMembers()
-        split.update(panels: panels, enabled: index.trusted && !hidden, edgeEnabled: edgeSplit)
+        split.update(panels: panels, enabled: index.trusted && !hidden, topEnabled: topSplit)
         for pair in resumedPairs where split.resumePair(pair) { scheduleRender() }
         resumedPairs.removeAll()
     }
@@ -697,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !success { NSSound.beep() }
             if success {
                 switch command {
-                case .arrange, .transfer, .restore: self?.split.removePair(containing: window.id)
+                case .arrange, .transfer, .restore: self?.split.detach(window.id)
                 default: break
                 }
             }
@@ -792,12 +792,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.refreshAvoidance()
         }.state = compact ? .on : .off
         addPreferences(to: menu)
-        menu.command("拖到屏幕边缘分屏") { [weak self] in
+        menu.command("拖到屏幕顶部分屏") { [weak self] in
             guard let self else { return }
-            self.edgeSplit.toggle()
-            UserDefaults.standard.set(!self.edgeSplit, forKey: "disableEdgeSplit")
+            self.topSplit.toggle()
+            UserDefaults.standard.set(!self.topSplit, forKey: "disableEdgeSplit")
             self.scheduleRender()
-        }.state = edgeSplit ? .on : .off
+        }.state = topSplit ? .on : .off
         menu.command("快速收起（多应用并行）") { [weak self] in
             guard let self else { return }
             self.fastSwitching.toggle()
@@ -836,7 +836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setHidden(_ value: Bool) {
         hidden = value
-        split.update(panels: panels, enabled: index.trusted && !value, edgeEnabled: edgeSplit)
+        split.update(panels: panels, enabled: index.trusted && !value, topEnabled: topSplit)
         if value { launchpad.dismiss(); drawer.dismiss(); cancelPresentations() }
         refreshAvoidance()
         for panel in panels {

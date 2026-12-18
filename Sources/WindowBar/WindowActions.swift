@@ -432,7 +432,7 @@ final class WindowActions {
     }
 }
 
-/// A split remembers the two pre-gesture frames independently of each window's
+/// A split remembers the pre-gesture frames independently of each window's
 /// single-window undo history. Never claim another app's newer position.
 struct SplitMove {
     let target: WindowTarget
@@ -444,6 +444,7 @@ struct SplitMove {
 enum SplitResult: Equatable {
     case applied
     case limited(index: Int, width: CGFloat)
+    case minimumHeight(index: Int, height: CGFloat)
     case stale
     case failed
 }
@@ -474,11 +475,30 @@ extension WindowActions {
         }
     }
 
-    func placeSplit(_ moves: [SplitMove], focus: UUID? = nil, restoring: Bool = false,
+    @MainActor
+    func placeSplit(_ moves: [SplitMove], focus: UUID? = nil, restoring: Bool = false, raisePeers: Bool = false,
                     completion: @escaping (SplitResult) -> Void) {
+        // The AppKit thread owns the divider's pending window transaction.
+        // Asking the command queue for a CG window list while moving a panel
+        // can block it behind that same transaction for hundreds of ms.
+        guard let surfaces = WindowServer.surfaces(), moves.allSatisfy({ move in
+            surfaces.contains { $0.layer == 0 && $0.belongs(to: move.target.window) }
+        }) else { completion(.stale); return }
+        enqueueSplit(moves, focus: focus, restoring: restoring, raisePeers: raisePeers, completion: completion)
+    }
+
+    private func enqueueSplit(_ moves: [SplitMove], focus: UUID?, restoring: Bool, raisePeers: Bool,
+                              completion: @escaping (SplitResult) -> Void) {
         queue.async { [self] in
             let result = applySplit(moves, restoring: restoring)
             if result == .applied, let chosen = moves.first(where: { $0.target.window.id == focus })?.target {
+                if raisePeers {
+                    for move in moves where move.target.window.id != focus {
+                        let peer = move.target
+                        guard peer.live, !peer.app.isHidden, AX.bool(peer.window.element, kAXMinimizedAttribute) == false else { continue }
+                        _ = raise(peer.window.element)
+                    }
+                }
                 _ = show(chosen.window.element, owner: AX.app(chosen.window.pid), app: chosen.app)
             }
             DispatchQueue.main.async { completion(result) }
@@ -486,12 +506,9 @@ extension WindowActions {
     }
 
     private func applySplit(_ moves: [SplitMove], restoring: Bool) -> SplitResult {
-        guard !moves.isEmpty, Set(moves.map { $0.target.window.id }).count == moves.count,
-              let surfaces = WindowServer.surfaces() else { return .stale }
+        guard !moves.isEmpty, Set(moves.map { $0.target.window.id }).count == moves.count else { return .stale }
         for item in moves {
-            let w = item.target.window
             guard let frame = Self.splitFrame(item.target), SplitLayout.close(frame, item.from),
-                  surfaces.contains(where: { $0.layer == 0 && $0.belongs(to: w) }),
                   item.to.width > 0, item.to.height > 0 else { return .stale }
         }
 
@@ -504,9 +521,12 @@ extension WindowActions {
             }
             return result
         }
-        // Shrinking first makes a newly learned minimum width inexpensive to handle.
-        let order = moves.indices.sorted { moves[$0].to.width - moves[$0].from.width <
-                                           moves[$1].to.width - moves[$1].from.width }
+        // Shrink first along either axis, before the adjacent window grows.
+        func areaChange(_ i: Int) -> CGFloat {
+            let move = moves[i]
+            return move.to.width * move.to.height - move.from.width * move.from.height
+        }
+        let order = moves.indices.sorted { areaChange($0) < areaChange($1) }
         for index in order {
             let item = moves[index]
             let element = item.target.window.element
@@ -516,8 +536,11 @@ extension WindowActions {
             guard let actual = AX.frame(element) else { return rollback(.failed) }
             if !SplitLayout.close(actual, before, tolerance: 0) { changed.append((item, actual)) }
             guard ok, SplitLayout.close(actual, item.to) else {
-                if ok, actual.width > item.to.width + 2, abs(actual.height - item.to.height) <= 2 {
+                if ok, actual.width > item.to.width + 2 {
                     return rollback(.limited(index: index, width: actual.width))
+                }
+                if ok, actual.height > item.to.height + 2 {
+                    return rollback(.minimumHeight(index: index, height: actual.height))
                 }
                 return rollback(.failed)
             }

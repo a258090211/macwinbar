@@ -28,10 +28,62 @@ class SplitOverlay: NSPanel {
     }
 }
 
-final class EdgePreview: SplitOverlay {
+private final class SnapBarView: NSView {
+    override var isFlipped: Bool { true }
+    var layoutInfo: SnapBarLayout?
+    var selected: SnapZone?
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let bar = layoutInfo else { return }
+        let accent = NSColor.controlAccentColor
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        for tile in bar.tiles {
+            let active = tile.zone == selected
+            let related = tile.zone.template == selected?.template
+            let frame = tile.rect.offsetBy(dx: -bar.frame.minX, dy: -bar.frame.minY).insetBy(dx: 2, dy: 2)
+            let path = NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5)
+            let tint = related ? accent : NSColor.labelColor
+            let fill = active ? accent : tint.withAlphaComponent(related ? 0.17 : 0.12)
+            fill.setFill()
+            path.fill()
+            (active ? accent : tint.withAlphaComponent(contrast ? 0.85 : (related ? 0.62 : 0.36))).setStroke()
+            path.lineWidth = contrast || active ? 2 : 1
+            path.stroke()
+            if active {
+                NSColor.white.withAlphaComponent(0.96).setFill()
+                NSBezierPath(ovalIn: CGRect(x: frame.midX - 3, y: frame.midY - 3, width: 6, height: 6)).fill()
+            }
+        }
+    }
+}
+
+/// The dragged app retains the mouse. Hit testing is performed by SnapBarLayout.
+final class SnapBar: SplitOverlay {
+    private let surface = SnapBarView()
+
+    init() {
+        super.init(title: "分屏布局")
+        ignoresMouseEvents = true
+        level = .init(rawValue: NSWindow.Level.floating.rawValue + 3)
+        contentView = Glass.wrap(surface, radius: 20)
+        hasShadow = true
+    }
+
+    func present(_ bar: SnapBarLayout, selected: SnapZone?) {
+        if surface.layoutInfo != bar || surface.selected != selected {
+            surface.layoutInfo = bar
+            surface.selected = selected
+            surface.needsDisplay = true
+        }
+        show(bar.display.flipped(bar.frame))
+    }
+}
+
+final class SnapPreview: SplitOverlay {
     init() {
         super.init(title: "分屏预览")
         ignoresMouseEvents = true
+        level = .init(rawValue: NSWindow.Level.floating.rawValue + 2)
         let plate = NSView()
         plate.wantsLayer = true
         plate.layer?.cornerRadius = 14
@@ -59,8 +111,7 @@ final class SplitNotice: SplitOverlay {
         hasShadow = true
     }
 
-    func present(on display: Display, side: SplitSide) {
-        let area = display.flipped(SplitLayout(area: display.workArea)[side])
+    func present(in area: CGRect) {
         show(CGRect(x: floor(area.midX - frame.width / 2), y: area.maxY - frame.height - 32,
                     width: frame.width, height: frame.height))
         hide?.cancel()
@@ -273,16 +324,31 @@ final class SplitJoinButton: SplitOverlay {
 }
 
 final class SplitHandle: NSView {
-    var adjust: ((CGFloat?) -> Void)?
+    let seam: SplitSeam
+    var primaryTop: CGFloat = 0
+    var gripCenter: CGFloat? { didSet { if oldValue != gripCenter { needsDisplay = true } } }
+    var adjust: ((CGPoint?) -> Void)?
     var hover: (() -> Void)?
-    var menuForPair: (() -> NSMenu?)?
+    var contextMenu: (() -> NSMenu?)?
     var active = false { didSet { needsDisplay = true } }
-    private var offset: CGFloat?
+    private var offset: CGPoint?
     var dragging: Bool { offset != nil }
     private var tracking: NSTrackingArea?
 
+    init(_ seam: SplitSeam) {
+        self.seam = seam
+        super.init(frame: .zero)
+        let axis = seam == .center ? "宽度和高度" : (seam.vertical ? "宽度" : "高度")
+        toolTip = "拖动调整\(axis)，双击等分，右键查看更多操作"
+        setAccessibilityLabel("分屏分隔线，调整" + axis)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func resetCursorRects() {
+        let cursor: NSCursor = seam == .center ? .crosshair : (seam.vertical ? .resizeLeftRight : .resizeUpDown)
+        addCursorRect(bounds, cursor: cursor)
+    }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -296,72 +362,110 @@ final class SplitHandle: NSView {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount >= 2 { adjust?(nil); return }
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        offset = event.locationInWindow.x - bounds.midX
+        offset = CGPoint(x: event.locationInWindow.x - bounds.midX, y: event.locationInWindow.y - bounds.midY)
         active = true
     }
+
+    // AppKit reports bottom-left coordinates. Use the global pointer while
+    // the panel moves under it and preserve the initial grip offset.
+    private func dragPoint(_ offset: CGPoint) -> CGPoint {
+        let pt = NSEvent.mouseLocation
+        return CGPoint(x: pt.x - offset.x, y: primaryTop - pt.y + offset.y)
+    }
     override func mouseDragged(with event: NSEvent) {
-        guard let offset else { return }
-        adjust?(NSEvent.mouseLocation.x - offset)
+        if let offset { adjust?(dragPoint(offset)) }
     }
     override func mouseUp(with event: NSEvent) {
-        if let offset, abs(event.locationInWindow.x - bounds.midX - offset) > 0.5 {
-            adjust?(NSEvent.mouseLocation.x - offset)
-        }
+        if let offset { adjust?(dragPoint(offset)) }
         offset = nil
         active = bounds.contains(event.locationInWindow)
     }
     override func rightMouseDown(with event: NSEvent) {
-        if let menu = menuForPair?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+        if let menu = contextMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
     override func draw(_ dirtyRect: NSRect) {
         let accent = NSColor.controlAccentColor
-        if active {
-            accent.withAlphaComponent(0.9).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: bounds.width/2 - 1.5, dy: 1),
-                         xRadius: 1.5, yRadius: 1.5).fill()
+        let grip: NSBezierPath
+        let mark: NSBezierPath
+        if seam == .center {
+            grip = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+            mark = NSBezierPath()
+            for x in [-3, 3] {
+                for y in [-3, 3] {
+                    mark.appendOval(in: CGRect(x: bounds.midX + CGFloat(x) - 1.5,
+                                               y: bounds.midY + CGFloat(y) - 1.5, width: 3, height: 3))
+                }
+            }
+        } else {
+            let vertical = seam.vertical
+            let center = gripCenter ?? (vertical ? bounds.midY : bounds.midX)
+            func strip(_ length: CGFloat, _ width: CGFloat, _ radius: CGFloat) -> NSBezierPath {
+                let box = vertical
+                    ? CGRect(x: bounds.midX - width/2, y: center - length/2, width: width, height: length)
+                    : CGRect(x: center - length/2, y: bounds.midY - width/2, width: length, height: width)
+                return NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius)
+            }
+            if active {
+                accent.withAlphaComponent(0.9).setFill()
+                let line = vertical ? bounds.insetBy(dx: bounds.width/2 - 1.5, dy: 1)
+                                    : bounds.insetBy(dx: 1, dy: bounds.height/2 - 1.5)
+                NSBezierPath(roundedRect: line, xRadius: 1.5, yRadius: 1.5).fill()
+            }
+            grip = strip(48, 11, 5)
+            mark = strip(20, 3, 1.5)
         }
-        let shape = NSBezierPath(roundedRect: CGRect(x: 0.5, y: bounds.midY - 24, width: bounds.width - 1, height: 48),
-                                 xRadius: 5, yRadius: 5)
         NSColor.windowBackgroundColor.setFill()
-        shape.fill()
+        grip.fill()
         NSColor.labelColor.withAlphaComponent(0.28).setStroke()
-        shape.stroke()
+        grip.stroke()
         (active ? accent : NSColor.secondaryLabelColor).setFill()
-        NSBezierPath(roundedRect: CGRect(x: bounds.midX - 1.5, y: bounds.midY - 10, width: 3, height: 20),
-                     xRadius: 1.5, yRadius: 1.5).fill()
+        mark.fill()
     }
 }
 
 final class SplitDivider: SplitOverlay {
-    let handle = SplitHandle()
+    let handle: SplitHandle
     private let value = SplitOverlay(title: "分屏比例")
     private let label = NSTextField(labelWithString: "")
     private var hide: DispatchWorkItem?
 
-    init() {
+    init(_ seam: SplitSeam) {
+        handle = SplitHandle(seam)
         super.init(title: "分屏中线")
         contentView = handle
-        handle.toolTip = "拖动调整两侧大小，双击等分，右键查看更多操作"
+        if seam == .center { level = .init(rawValue: NSWindow.Level.floating.rawValue + 1) }
         value.ignoresMouseEvents = true
-        value.setContentSize(CGSize(width: 108, height: 30))
-        let surface = NSView(frame: CGRect(x: 0, y: 0, width: 108, height: 30))
+        value.level = .init(rawValue: NSWindow.Level.floating.rawValue + 2)
+        let surface = NSView(frame: CGRect(x: 0, y: 0, width: 142, height: 30))
+        value.setContentSize(surface.frame.size)
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         label.alignment = .center
-        label.frame = CGRect(x: 0, y: 7, width: 108, height: 17)
+        label.frame = CGRect(x: 0, y: 7, width: surface.frame.width, height: 17)
         surface.addSubview(label)
         value.contentView = Glass.wrap(surface, radius: 15)
     }
-    func position(_ split: SplitLayout, on display: Display) {
-        let rect = display.flipped(split.area)
-        let target = CGRect(x: split.boundary - 6, y: rect.minY + 8, width: 12, height: rect.height - 16)
-        if frame != target { setFrame(target, display: true) }
+
+    func position(_ hit: CGRect, on display: Display, crossing: CGRect?) {
+        let rect = display.flipped(hit)
+        handle.primaryTop = display.primaryTop
+        if frame != rect { setFrame(rect, display: true) }
+        // Put the axis grips away from the two-axis grip and from each other.
+        if let crossing, handle.seam != .center {
+            let cut = display.flipped(crossing)
+            let vertical = handle.seam.vertical
+            let length = vertical ? rect.height : rect.width
+            let offset = vertical ? cut.midY - rect.minY : cut.midX - rect.minX
+            handle.gripCenter = floor(offset >= length / 2 ? offset / 2 : (length + offset) / 2)
+        } else { handle.gripCenter = nil }
     }
-    func present(_ split: SplitLayout, on display: Display, feedback: Bool = false) {
-        position(split, on: display)
-        if !isVisible { orderFrontRegardless() }
-        guard feedback else { return }
-        label.stringValue = "\(split.percent)%  /  \(100 - split.percent)%"
-        value.show(CGRect(x: split.boundary - 54, y: frame.midY + 34, width: 108, height: 30))
+
+    func feedback(_ grid: SplitGrid, on display: Display) {
+        label.stringValue = grid.feedback(for: handle.seam)
+        let area = display.flipped(grid.area)
+        let pt = NSEvent.mouseLocation
+        let x = min(area.maxX - 146, max(area.minX + 4, pt.x - 71))
+        let y = pt.y + 58 > area.maxY ? pt.y - 56 : pt.y + 26
+        value.show(CGRect(x: x, y: y, width: 142, height: 30))
         hide?.cancel()
         let later = DispatchWorkItem { [weak self] in self?.value.orderOut(nil) }
         hide = later
@@ -369,7 +473,7 @@ final class SplitDivider: SplitOverlay {
     }
     func dismiss() {
         hide?.cancel()
-        value.orderOut(nil)
-        orderOut(nil)
+        if value.isVisible { value.orderOut(nil) }
+        if isVisible { orderOut(nil) }
     }
 }
