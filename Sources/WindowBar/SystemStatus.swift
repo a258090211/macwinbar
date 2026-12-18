@@ -29,6 +29,18 @@ struct BatterySnapshot: Equatable, Sendable {
 
     var percent: Int { Int((max(0, min(1, level)) * 100).rounded()) }
 
+    var symbol: String {
+        guard present else { return "powerplug.fill" }
+        if charging { return "battery.100percent.bolt" }
+        switch percent {
+        case 88...100: return "battery.100percent"
+        case 63..<88: return "battery.75percent"
+        case 38..<63: return "battery.50percent"
+        case 13..<38: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+
     var summaryText: String {
         guard present else { return "交流电源" }
         var parts = ["电池 \(percent)%"]

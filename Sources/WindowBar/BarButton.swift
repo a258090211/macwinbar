@@ -491,97 +491,136 @@ final class BarButton: NSButton {
     private func drawStatusTrio(_ glyph: StatusGlyph, in rect: CGRect) {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let ink = NSColor.labelColor
-        let scale: CGFloat = compact ? 0.86 : 1.0
+        let side: CGFloat = compact ? 22.0 : 25.5
+        let s = side / 120.0
         let cx = rect.midX
+        let cy = rect.midY
+        let radius = 50.0 * s
+        let ringWidth = max(1.6, 8.2 * s)
 
-        // Respect NSButton's flipped coordinate space (y-down when isFlipped == true).
-        let up: CGFloat = isFlipped ? -1 : 1
-        let topY = rect.midY + up * (glyph.hasBattery ? 9.0 * scale : 0)
-        let midY = rect.midY + up * (glyph.hasBattery ? -0.5 * scale : 4.0 * scale)
-        let botY = rect.midY + up * (glyph.hasBattery ? -10.5 * scale : -7.0 * scale)
+        // Outer open ring: battery level (246° sweep from bottom-left over top to bottom-right).
+        // Matches Status Trio's cohesive circular silhouette, harmonized with monochrome bar icons.
+        let startDeg: CGFloat = isFlipped ? 147 : 213
+        let endDeg: CGFloat = isFlipped ? 33 : -33
+        let totalSweep: CGFloat = 246
+        let clockwise = !isFlipped
 
-        if glyph.hasBattery {
-            let bw: CGFloat = 17.5 * scale
-            let bh: CGFloat = 8.0 * scale
-            let nubW: CGFloat = 1.6 * scale
-            let nubH: CGFloat = 3.6 * scale
-            let body = CGRect(x: cx - (bw + nubW + 0.8) / 2, y: topY - bh / 2, width: bw, height: bh)
-            let outlineColor = ink.withAlphaComponent(Glass.accessible ? 0.9 : (dark ? 0.65 : 0.55))
-            outlineColor.setStroke()
-            let stroke = NSBezierPath(roundedRect: body.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.2 * scale, yRadius: 2.2 * scale)
-            stroke.lineWidth = 1.0
-            stroke.stroke()
-            let nub = CGRect(x: body.maxX + 0.8, y: body.midY - nubH / 2, width: nubW, height: nubH)
-            outlineColor.setFill()
-            NSBezierPath(roundedRect: nub, xRadius: 0.7 * scale, yRadius: 0.7 * scale).fill()
-
-            let clamped = max(0, min(1, glyph.batteryLevel))
-            let inner = body.insetBy(dx: 1.8, dy: 1.8)
-            let fillW = max(clamped > 0 ? 1.5 : 0, inner.width * CGFloat(clamped))
-            let barColor: NSColor
-            if glyph.charging || (glyph.pluggedIn && clamped >= 0.99) {
-                barColor = .systemGreen
-            } else if clamped <= 0.15 {
-                barColor = .systemRed
-            } else if glyph.lowPower {
-                barColor = .systemYellow
-            } else {
-                barColor = ink.withAlphaComponent(0.92)
-            }
-            if fillW > 0 {
-                barColor.setFill()
-                NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY, width: fillW, height: inner.height),
-                             xRadius: 1.0 * scale, yRadius: 1.0 * scale).fill()
-            }
-            if glyph.charging {
-                let boltRect = CGRect(x: body.midX - 4 * scale, y: body.midY - 4 * scale, width: 8 * scale, height: 8 * scale)
-                symbol("bolt.fill", boltRect, dark ? .white : .black, 6.2 * scale)
-            }
+        func arcPath(from a0: CGFloat, to a1: CGFloat) -> NSBezierPath {
+            let path = NSBezierPath()
+            path.lineWidth = ringWidth
+            path.lineCapStyle = .round
+            path.appendArc(withCenter: CGPoint(x: cx, y: cy), radius: radius,
+                           startAngle: a0, endAngle: a1, clockwise: clockwise)
+            return path
         }
 
-        let netSymbol: String
-        let netColor: NSColor
+        let trackColor = ink.withAlphaComponent(Glass.accessible ? 0.34 : (dark ? 0.24 : 0.16))
+        if glyph.hasBattery {
+            let clamped = max(0, min(1, glyph.batteryLevel))
+            let ringColor: NSColor
+            if glyph.charging {
+                ringColor = .systemGreen
+            } else if clamped <= 0.15 {
+                ringColor = .systemRed
+            } else if glyph.lowPower {
+                ringColor = .systemOrange
+            } else {
+                ringColor = ink.withAlphaComponent(dark ? 0.90 : 0.86)
+            }
+
+            if glyph.charging {
+                // Leave a clean notch at 12 o'clock for the charging bolt.
+                let notchHalf: CGFloat = 20
+                let topMid: CGFloat = isFlipped ? 270 : 90
+                let leftEnd: CGFloat = isFlipped ? topMid - notchHalf : topMid + notchHalf
+                let rightStart: CGFloat = isFlipped ? topMid + notchHalf : topMid - notchHalf
+                trackColor.setStroke()
+                arcPath(from: startDeg, to: leftEnd).stroke()
+                arcPath(from: rightStart, to: endDeg).stroke()
+
+                let sweep = totalSweep * CGFloat(clamped)
+                let firstSpan: CGFloat = (totalSweep / 2) - notchHalf
+                ringColor.setStroke()
+                if sweep > 0.5 {
+                    let s1 = min(sweep, firstSpan)
+                    let a1 = isFlipped ? startDeg + s1 : startDeg - s1
+                    arcPath(from: startDeg, to: a1).stroke()
+                }
+                if sweep > firstSpan + notchHalf * 2 {
+                    let s2 = min(sweep - firstSpan - notchHalf * 2, firstSpan)
+                    let a2 = isFlipped ? rightStart + s2 : rightStart - s2
+                    arcPath(from: rightStart, to: a2).stroke()
+                }
+                let boltY = cy + (isFlipped ? -radius : radius)
+                let boltRect = CGRect(x: cx - 5 * s * 2.2, y: boltY - 5 * s * 2.2, width: 10 * s * 2.2, height: 10 * s * 2.2)
+                symbol("bolt.fill", boltRect, ringColor, max(6.5, 29 * s))
+            } else {
+                trackColor.setStroke()
+                arcPath(from: startDeg, to: endDeg).stroke()
+                let sweep = totalSweep * CGFloat(clamped)
+                if sweep > 1 {
+                    let fillEnd = isFlipped ? startDeg + sweep : startDeg - sweep
+                    ringColor.setStroke()
+                    arcPath(from: startDeg, to: fillEnd).stroke()
+                }
+            }
+        } else {
+            // Desktop Mac without battery: subtle balanced open frame.
+            ink.withAlphaComponent(dark ? 0.30 : 0.22).setStroke()
+            arcPath(from: startDeg, to: endDeg).stroke()
+        }
+
+        // Center: network indicator (3 signal-strength arcs for Wi-Fi, or crisp semantic SF Symbol).
+        let up: CGFloat = isFlipped ? -1 : 1
         switch glyph.network {
         case .wifi(let bars):
-            netSymbol = "wifi"
-            netColor = bars <= 1 ? ink.withAlphaComponent(0.55) : ink.withAlphaComponent(0.92)
-        case .hotspot:
-            netSymbol = "personalhotspot"
-            netColor = .systemGreen
-        case .wired:
-            netSymbol = "network"
-            netColor = ink.withAlphaComponent(0.92)
-        case .wifiOff:
-            netSymbol = "wifi.slash"
-            netColor = ink.withAlphaComponent(0.38)
-        case .offline:
-            netSymbol = "wifi.slash"
-            netColor = ink.withAlphaComponent(0.45)
-        case .noInternet:
-            netSymbol = "wifi.exclamationmark"
-            netColor = .systemOrange
-        }
-        let netRect = CGRect(x: cx - 8 * scale, y: midY - 6 * scale, width: 16 * scale, height: 12 * scale)
-        symbol(netSymbol, netRect, netColor, 10.5 * scale)
-
-        // Volume: 5 crisp dots (muted shows dim hollow/muted dots or tiny slash)
-        let dotCount = 5
-        let dotSize: CGFloat = 2.6 * scale
-        let dotGap: CGFloat = 2.0 * scale
-        let totalW = CGFloat(dotCount) * dotSize + CGFloat(dotCount - 1) * dotGap
-        let startX = cx - totalW / 2
-        let activeDots = glyph.muted || !glyph.canControlVolume
-            ? 0
-            : Int((max(0, min(1, glyph.volume)) * Double(dotCount)).rounded(.up))
-        for i in 0..<dotCount {
-            let dr = CGRect(x: startX + CGFloat(i) * (dotSize + dotGap), y: botY - dotSize / 2,
-                            width: dotSize, height: dotSize)
-            if i < activeDots {
-                ink.withAlphaComponent(0.92).setFill()
-            } else {
-                ink.withAlphaComponent(glyph.muted ? (dark ? 0.22 : 0.16) : (dark ? 0.30 : 0.22)).setFill()
+            let origin = CGPoint(x: cx, y: cy - up * 14 * s)
+            let wifiStroke = max(1.35, 6.8 * s)
+            let activeColor = ink.withAlphaComponent(dark ? 0.92 : 0.88)
+            let dimColor = ink.withAlphaComponent(dark ? 0.24 : 0.16)
+            for (idx, r) in [(3, 30.0 * s), (2, 18.0 * s)] {
+                let path = NSBezierPath()
+                path.lineWidth = wifiStroke
+                path.lineCapStyle = .round
+                let a0: CGFloat = isFlipped ? 226 : 134
+                let a1: CGFloat = isFlipped ? 314 : 46
+                path.appendArc(withCenter: origin, radius: r, startAngle: a0, endAngle: a1, clockwise: clockwise)
+                (bars >= idx ? activeColor : dimColor).setStroke()
+                path.stroke()
             }
-            NSBezierPath(ovalIn: dr).fill()
+            let dotR = max(1.05, 5.2 * s)
+            (bars >= 1 ? activeColor : dimColor).setFill()
+            NSBezierPath(ovalIn: CGRect(x: origin.x - dotR, y: origin.y - dotR, width: dotR * 2, height: dotR * 2)).fill()
+        case .hotspot:
+            let r = CGRect(x: cx - 7, y: cy - 6 - up * 0.5, width: 14, height: 12)
+            symbol("personalhotspot", r, .systemGreen, max(9, 44 * s))
+        case .wired:
+            let r = CGRect(x: cx - 7, y: cy - 6 - up * 0.5, width: 14, height: 12)
+            symbol("network", r, ink.withAlphaComponent(0.88), max(9, 44 * s))
+        case .wifiOff, .offline:
+            let r = CGRect(x: cx - 7, y: cy - 6 - up * 0.5, width: 14, height: 12)
+            symbol("wifi.slash", r, ink.withAlphaComponent(0.42), max(9, 42 * s))
+        case .noInternet:
+            let r = CGRect(x: cx - 7, y: cy - 6 - up * 0.5, width: 14, height: 12)
+            symbol("wifi.exclamationmark", r, .systemOrange, max(9, 42 * s))
+        }
+
+        // Bottom: 4 crisp dots seated along the same circle's lower arc for volume.
+        let dotAngles: [CGFloat] = isFlipped ? [117, 99, 81, 63] : [-117, -99, -81, -63]
+        let dotR = max(1.05, 5.0 * s)
+        let lit = glyph.muted || !glyph.canControlVolume
+            ? 0
+            : (glyph.volume <= 0.005 ? 0 : Int((max(0, min(1, glyph.volume)) * 4.0).rounded(.up)))
+        for (i, deg) in dotAngles.enumerated() {
+            let rad = deg * .pi / 180
+            let px = cx + radius * cos(rad)
+            let py = cy + radius * sin(rad)
+            if i < lit {
+                ink.withAlphaComponent(dark ? 0.90 : 0.86).setFill()
+            } else {
+                ink.withAlphaComponent(glyph.muted ? (dark ? 0.20 : 0.14) : (dark ? 0.26 : 0.18)).setFill()
+            }
+            NSBezierPath(ovalIn: CGRect(x: px - dotR, y: py - dotR, width: dotR * 2, height: dotR * 2)).fill()
         }
     }
 
