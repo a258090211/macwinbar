@@ -1,6 +1,82 @@
 import AppKit
 import QuickLookUI
 
+private final class FolderButton: NSButton {
+    var hovered = false {
+        didSet {
+            guard oldValue != hovered else { return }
+            updateTint()
+            needsDisplay = true
+        }
+    }
+    private var tracking: NSTrackingArea?
+
+    override var title: String {
+        didSet { imagePosition = title.isEmpty ? .imageOnly : .imageLeading }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if !isEnabled { hovered = false }
+            updateTint()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isEnabled { hovered = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovered = false
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { hovered = false }
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        updateTint()
+        needsDisplay = true
+    }
+
+    func syncHover() {
+        guard isEnabled, let window, !isHidden else { hovered = false; return }
+        hovered = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    private func updateTint() {
+        contentTintColor = isEnabled && (hovered || isHighlighted) ? .labelColor : .secondaryLabelColor
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isEnabled && (hovered || isHighlighted) {
+            let alpha: CGFloat = isHighlighted
+                ? (Glass.accessible ? 0.22 : 0.14)
+                : (Glass.accessible ? 0.16 : 0.085)
+            NSColor.labelColor.withAlphaComponent(alpha).setFill()
+            let insetY: CGFloat = bounds.height > 30 ? 2 : 1
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: insetY), xRadius: 8, yRadius: 8).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 final class FolderRow: NSTableRowView {
     var hovered = false {
         didSet { if oldValue != hovered { needsDisplay = true } }
@@ -150,21 +226,21 @@ final class FolderPanel: NSPanel, NSTableViewDelegate, NSTableViewDataSource, NS
     private let launcher: Launcher
     private let defaults: UserDefaults
     private let surface = GlassSurface(radius: 19, flipped: true)
-    private let back = NSButton()
+    private let back = FolderButton()
     private let emblem = NSImageView()
     private let heading = NSTextField(labelWithString: "")
-    private let order = NSButton()
+    private let order = FolderButton()
     private let search = NSSearchField()
     private let scope = NSButton(checkboxWithTitle: "含子文件夹", target: nil, action: nil)
     private let scroll = NSScrollView()
     private let table = FolderTable()
     private let message = NSTextField(wrappingLabelWithString: "")
     private let status = NSTextField(labelWithString: "")
-    private let finder = NSButton()
-    private let preview = NSButton()
+    private let finder = FolderButton()
+    private let preview = FolderButton()
     private let separator = NSBox()
     private let previewTitle = NSTextField(labelWithString: "")
-    private let closePreview = NSButton()
+    private let closePreview = FolderButton()
     private var quickLook: QLPreviewView?
     private var history = [Location]()
     private var snapshot: (contents: FolderContents, sort: FolderSort)?
@@ -276,15 +352,18 @@ final class FolderPanel: NSPanel, NSTableViewDelegate, NSTableViewDataSource, NS
         quickLook?.close()
     }
 
-    private func control(_ button: NSButton, _ symbol: String, _ label: String, _ action: Selector, text: String = "") {
+    private var actionButtons: [FolderButton] { [back, order, finder, preview, closePreview] }
+
+    private func control(_ button: FolderButton, _ symbol: String, _ label: String, _ action: Selector, text: String = "") {
         button.target = self
         button.action = action
-        button.bezelStyle = .accessoryBarAction
-        button.showsBorderOnlyWhileMouseInside = true
+        button.isBordered = false
+        button.showsBorderOnlyWhileMouseInside = false
+        button.focusRingType = .none
         button.refusesFirstResponder = true
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        button.imagePosition = .imageLeading
+        button.imagePosition = text.isEmpty ? .imageOnly : .imageLeading
         button.imageHugsTitle = true
         button.title = text
         button.font = .systemFont(ofSize: 12, weight: .medium)
@@ -566,7 +645,10 @@ final class FolderPanel: NSPanel, NSTableViewDelegate, NSTableViewDataSource, NS
     func menuWillOpen(_ menu: NSMenu) { contextOpen = true }
     func menuDidClose(_ menu: NSMenu) {
         contextOpen = false
-        if isVisible { makeKey() }
+        if isVisible {
+            makeKey()
+            actionButtons.forEach { $0.syncHover() }
+        }
     }
 
     func applySort(_ method: FolderSort) {
@@ -796,6 +878,7 @@ final class FolderPanel: NSPanel, NSTableViewDelegate, NSTableViewDataSource, NS
         root = nil
         directory = nil
         if isVisible { orderOut(nil) }
+        actionButtons.forEach { $0.hovered = false }
         table.trackPointer(nil)
         history.removeAll()
         clickedFile = nil

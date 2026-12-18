@@ -12,6 +12,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let dock = DockMode()
     private let updates = AppUpdates()
     private let badges = DockBadges()
+    private let systemStatus = SystemStatus()
+    private var showStatus = !UserDefaults.standard.bool(forKey: "hideSystemStatus")
+    private var volumeScrollAccum: CGFloat = 0
+    private var _statusPanel: StatusPanel?
+    private var statusPanel: StatusPanel {
+        if let _statusPanel { return _statusPanel }
+        let panel = StatusPanel(monitor: systemStatus)
+        _statusPanel = panel
+        return panel
+    }
     private var _drawer: Drawer?
     private var drawer: Drawer {
         if let _drawer { return _drawer }
@@ -121,6 +131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.setPreciseFocus(preciseFocus)
         badges.changed = { [weak self] in self?.scheduleRender() }
         badges.start(mirrorBadges)
+        systemStatus.onChange = { [weak self] in
+            guard let self else { return }
+            self._statusPanel?.refresh()
+            self.scheduleRender()
+        }
+        if showStatus { systemStatus.start() }
         appearanceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.rebuildPanels() }
@@ -256,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         minuteTimer?.invalidate()
         labelTimer?.invalidate()
         badges.start(false)
+        systemStatus.stop()
         if let appearanceObserver { NSWorkspace.shared.notificationCenter.removeObserver(appearanceObserver) }
         index.stop()
         for token in tokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
@@ -346,6 +363,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.strip.invoke = { [weak self, weak panel] id, sender, right in
                 guard let panel else { return }
                 self?.invoke(id, at: sender, panel: panel, right: right)
+            }
+            panel.strip.scrollStatus = { [weak self, weak panel] event in
+                guard let self, let panel, self.showStatus else { return }
+                let raw = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.004 : event.scrollingDeltaY * 0.03
+                let delta = event.isDirectionInvertedFromDevice ? -raw : raw
+                self.volumeScrollAccum += delta
+                let step: CGFloat = 0.04
+                guard abs(self.volumeScrollAccum) >= step else { return }
+                let change = Double(self.volumeScrollAccum)
+                self.volumeScrollAccum = 0
+                self.systemStatus.stepVolume(delta: change)
+                if self._statusPanel?.isVisible != true {
+                    let preview = self.systemStatus.snapshot.audio
+                    if preview.canControl {
+                        let base = preview.muted && change > 0 ? 0 : preview.volume
+                        let pct = Int((max(0, min(1, base + change)) * 100).rounded())
+                        self.notice.present(pct == 0 ? "已静音" : "音量 \(pct)%", on: panel)
+                    }
+                }
             }
             panel.strip.dropped = { [weak self] from, to, action in
                 guard let self else { return }
@@ -551,7 +587,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             applications: [app.bundleURL].compactMap { $0 })
                 }
             }
-            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock, compact: compact)
+            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock,
+                         compact: compact, status: showStatus ? systemStatus.barItem : nil)
         }
         refreshMembers()
         split.update(panels: panels, enabled: index.trusted && !hidden, topEnabled: topSplit)
@@ -588,6 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let root = _folders?.root, right || id != .pin(root) { _folders?.dismiss() }
         if id != .launcher, _launchpad?.isVisible == true { _launchpad?.dismiss() }
         if id != .drawer, _drawer?.isVisible == true { _drawer?.dismiss() }
+        if id != .status, _statusPanel?.isVisible == true { _statusPanel?.dismiss() }
         switch id {
         case .launcher:
             launchpad.toggle(from: panel, button: button, entries: launcher.applications(running: index.apps))
@@ -601,6 +639,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let menu = NSMenu()
             populate(menu)
             menu.above(button)
+        case .status:
+            if right {
+                _statusPanel?.dismiss()
+                statusMenu().above(button)
+            } else {
+                notice.dismiss()
+                statusPanel.toggle(on: panel, at: button)
+            }
         case .drawer:
             if right { launcher.choosePin(inDrawer: true) }
             else { showDrawer(at: button, on: panel) }
@@ -647,6 +693,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             menu.above(button)
         }
+    }
+
+    private func statusMenu() -> NSMenu {
+        let menu = NSMenu()
+        let snap = systemStatus.snapshot
+        if snap.audio.canControl {
+            menu.command(snap.audio.muted ? "取消静音" : "静音",
+                         symbol: snap.audio.muted ? "speaker.wave.2" : "speaker.slash") { [weak self] in
+                self?.systemStatus.toggleMute()
+            }
+        }
+        if snap.network.hasWiFi {
+            menu.command(snap.network.wifiOn ? "关闭 Wi-Fi" : "打开 Wi-Fi",
+                         symbol: snap.network.wifiOn ? "wifi.slash" : "wifi") { [weak self] in
+                self?.systemStatus.setWiFiPower(!snap.network.wifiOn)
+            }
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.command("声音设置…", symbol: "speaker.wave.2") {
+            SystemStatus.openSettings("x-apple.systempreferences:com.apple.Sound-Settings.extension")
+        }
+        menu.command("网络设置…", symbol: "network") {
+            SystemStatus.openSettings("x-apple.systempreferences:com.apple.Network-Settings.extension")
+        }
+        if snap.battery.present {
+            menu.command("电池设置…", symbol: "battery.100percent") {
+                SystemStatus.openSettings("x-apple.systempreferences:com.apple.Battery-Settings.extension")
+            }
+        }
+        return menu
     }
 
     private func showDrawer(at button: NSView, on panel: TaskbarPanel) {
@@ -749,7 +825,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsState.Item(id: url, name: launcher.name(url), icon: launcher.icon(url))
         }
         let next = SettingsState(
-            compact: compact, titles: titleMode, badges: mirrorBadges,
+            compact: compact, titles: titleMode, badges: mirrorBadges, showStatus: showStatus,
             glass: !UserDefaults.standard.bool(forKey: "standardGlass"), supportsGlass: Glass.supportsDock,
             autoHide: autoHide, avoid: avoidMaximized, topSplit: topSplit, fast: fastSwitching,
             precise: preciseFocus, supportsFocus: WindowServer.supportsFocus,
@@ -784,6 +860,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mirrorBadges = value
             prefs.set(!value, forKey: "hideBadges")
             badges.start(value)
+        case .showStatus(let value):
+            showStatus = value
+            prefs.set(!value, forKey: "hideSystemStatus")
+            if value {
+                systemStatus.start()
+            } else {
+                _statusPanel?.dismiss()
+                systemStatus.stop()
+            }
+            scheduleRender()
         case .glass(let value):
             prefs.set(!value, forKey: "standardGlass")
             rebuildPanels()
@@ -1032,6 +1118,7 @@ private extension AppDelegate {
 
     func cancelPresentations() {
         _folders?.dismiss()
+        _statusPanel?.dismiss()
         hoverTimer?.invalidate()
         members.dismiss()
         notice.dismiss()
@@ -1137,7 +1224,8 @@ private extension AppDelegate {
                       button.hovering, button.item.id == .task(id), button.item.isFolder,
                       NSEvent.pressedMouseButtons == 0, !panel.strip.isDragging, !self.members.isDragging,
                       !self.members.isKeyWindow,
-                      self._drawer?.isVisible != true, self._launchpad?.isVisible != true, self._folders?.isVisible != true else { return }
+                      self._drawer?.isVisible != true, self._launchpad?.isVisible != true,
+                      self._folders?.isVisible != true, self._statusPanel?.isVisible != true else { return }
                 self.openMembers(id, on: panel, hover: true)
             }
         }
@@ -1147,7 +1235,7 @@ private extension AppDelegate {
         hoverTimer?.invalidate()
         guard let slot = order.slot(id), slot.isGroup,
               panels.contains(panel), !hidden else { return }
-        if !hover { _drawer?.dismiss(); _launchpad?.dismiss(); _folders?.dismiss(); split.cancelGesture() }
+        if !hover { _drawer?.dismiss(); _launchpad?.dismiss(); _folders?.dismiss(); _statusPanel?.dismiss(); split.cancelGesture() }
         notice.dismiss()
         members.present(on: panel, id: id, entries: entries(for: slot, panel: panel), hover: hover)
     }

@@ -11,6 +11,7 @@ final class TaskbarView: NSView {
     private var separators: [CGFloat] = []
     private(set) var overflow: [BarItem] = []
     var invoke: ((BarItem.ID, NSView, Bool) -> Void)?
+    var scrollStatus: ((NSEvent) -> Void)?
     var dropped: ((BarItem.ID, BarItem.ID, DropAction) -> Void)?
     var hoverGroup: ((BarButton, Bool) -> Void)?
     var ungroup: ((BarButton) -> Void)?
@@ -130,7 +131,8 @@ final class TaskbarView: NSView {
         button.hasGlassTitle = true
     }
 
-    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout, drawerBadge: String? = nil) {
+    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout,
+                drawerBadge: String? = nil, status: BarItem? = nil) {
         guard !isDragging else { return }
         if compact != layout.compact { compact = layout.compact; needsDisplay = true }
         var used = Set<BarItem.ID>()
@@ -181,7 +183,13 @@ final class TaskbarView: NSView {
         }
         let settings = layout.trailingStart + layout.drawerWidth
         place(BarItem(id: .settings, title: "WindowBar 菜单", badge: updateAvailable ? "↑" : nil), x: settings, width: layout.button)
-        if layout.clockWidth > 0 { place(clock, x: settings + layout.button, width: layout.clockWidth) }
+        var cursor = settings + layout.button
+        if layout.statusWidth > 0, let status {
+            cursor += layout.gap
+            place(status, x: cursor, width: layout.button)
+            cursor += layout.button
+        }
+        if layout.clockWidth > 0 { place(clock, x: cursor, width: layout.clockWidth) }
         for (id, button) in buttons where !used.contains(id) {
             titlePlates.removeValue(forKey: id)?.removeFromSuperview()
             button.removeFromSuperview()

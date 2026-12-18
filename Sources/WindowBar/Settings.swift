@@ -31,6 +31,7 @@ struct SettingsState: Equatable {
     var compact = false
     var titles = TitleMode.automatic
     var badges = true
+    var showStatus = true
     var glass = true
     var supportsGlass = true
     var autoHide = false
@@ -54,7 +55,7 @@ struct SettingsState: Equatable {
 }
 
 enum SettingsAction {
-    case compact(Bool), titles(TitleMode), badges(Bool), glass(Bool), autoHide(Bool)
+    case compact(Bool), titles(TitleMode), badges(Bool), showStatus(Bool), glass(Bool), autoHide(Bool)
     case avoid(Bool), topSplit(Bool), fast(Bool), precise(Bool)
     case favorites(Bool), resetFavorites, resetOrder
     case pinApp, pinFolder, addToDrawer, open(URL), unpin(URL), store(URL, Bool)
@@ -234,6 +235,7 @@ private struct SettingsView: View {
         Section("外观与显示") {
             option("自动隐藏任务栏", "将指针移到屏幕底部时显示。", \.autoHide, SettingsAction.autoHide)
             option("显示程序坞角标", "在应用和窗口组图标上同步未读数量。", \.badges, SettingsAction.badges)
+            option("显示系统状态图标", "在任务栏右侧显示网络、音量与电池，点击展开快捷控制。", \.showStatus, SettingsAction.showStatus)
             if state.supportsGlass {
                 option("程序坞玻璃", "使用系统程序坞风格的透明材质。", \.glass, SettingsAction.glass)
             }

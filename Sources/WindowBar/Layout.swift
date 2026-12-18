@@ -100,12 +100,13 @@ struct StripLayout: Equatable {
     let gap: CGFloat
     let margin: CGFloat
     let clockWidth: CGFloat
+    let statusWidth: CGFloat
     let permissionWidth: CGFloat
     let drawerWidth: CGFloat
     static let more: CGFloat = 44
 
     init(screenWidth: CGFloat, preferredWidths: [CGFloat], compact: Bool,
-         permission: Bool, drawer: Bool = false) {
+         permission: Bool, drawer: Bool = false, status: Bool = false) {
         let count = preferredWidths.count
         self.compact = compact
         button = compact ? 34 : 40
@@ -114,7 +115,8 @@ struct StripLayout: Equatable {
         clockWidth = compact || screenWidth < 620 ? 0 : 54
         let maxWidth = max(0, floor(min(screenWidth - 24, screenWidth * (compact ? 0.80 : 0.89))))
         drawerWidth = drawer && screenWidth >= 460 ? button + gap : 0
-        let trailing = button + margin + clockWidth + drawerWidth
+        statusWidth = status && screenWidth >= 500 ? button + gap : 0
+        let trailing = button + margin + clockWidth + drawerWidth + statusWidth
         let rawPermission: CGFloat = permission ? (screenWidth < 560 ? 38 : 118) : 0
         let rawDividers: CGFloat = count == 0 ? 0 : 13
         let reserve = margin + button + trailing + rawDividers * 2 + (count > 0 ? Self.more : 0)
