@@ -179,6 +179,14 @@ struct InteractionSmoke {
                    shadow.alphaValue > 0.4 && shadow.alphaValue < 1, "non-interactive icon fallback")
             event(.leftMouseDragged, outside)
             ensure(ghost() === shadow && shadow.frame.minY == firstOrigin.y + 26, "preview did not follow pointer")
+            let screenFrame = panel.display.frame
+            for point in [popover.convertPoint(toScreen: outside), popover.convertPoint(toScreen: target),
+                          CGPoint(x: screenFrame.minX + 2, y: screenFrame.minY + 2),
+                          CGPoint(x: screenFrame.maxX - 2, y: screenFrame.maxY - 2)] {
+                event(.leftMouseDragged, popover.convertPoint(fromScreen: point))
+                ensure(abs(shadow.frame.midX - point.x) <= 0.5 && abs(shadow.frame.midY - point.y) <= 0.5,
+                       "preview should stay centered at the pointer, including at screen edges")
+            }
             event(.leftMouseUp, outside)
             ensure(ghost() == nil && card.alphaValue == 1, "release left ghost behind")
             if case .extract(let key) = command { ensure(key == sample[0], "wrong extraction") }

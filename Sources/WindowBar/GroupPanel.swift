@@ -172,7 +172,8 @@ final class GroupCard: NSButton {
     }
     override func mouseDragged(with event: NSEvent) {
         guard let start, let owner else { return }
-        let pt = event.locationInWindow
+        // A delayed drag event can be several samples behind the pointer.
+        let pt = NSEvent.pressedMouseButtons & 1 != 0 ? owner.mouseLocationOutsideOfEventStream : event.locationInWindow
         if owner.isDragging || hypot(pt.x - start.x, pt.y - start.y) >= 5 {
             owner.drag(self, at: pt)
         }
@@ -265,6 +266,7 @@ final class GroupDragPreview: NSPanel {
     let card: GroupCard
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     init(_ source: GroupCard, owner: GroupPanel) {
         let rect = CGRect(x: 0, y: 0, width: 154, height: 118)
@@ -273,9 +275,10 @@ final class GroupDragPreview: NSPanel {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         ignoresMouseEvents = true
+        isMovable = false
         isOpaque = false
         backgroundColor = .clear
-        alphaValue = 0.82
+        alphaValue = 0.70
         hasShadow = true
         animationBehavior = .none
         level = .init(rawValue: owner.level.rawValue + 1)
@@ -288,13 +291,9 @@ final class GroupDragPreview: NSPanel {
     }
 
     func follow(_ point: CGPoint) {
-        let area = NSScreen.screens.first(where: { $0.frame.contains(point) })?.frame
-        var x = point.x + 12, y = point.y + 12
-        if let area {
-            if x + frame.width > area.maxX { x = point.x - frame.width - 12 }
-            if y + frame.height > area.maxY { y = point.y - frame.height - 12 }
-        }
-        setFrameOrigin(CGPoint(x: x.rounded(), y: y.rounded()))
+        // Keep one hotspot across display boundaries, even at the screen edge.
+        let origin = CGPoint(x: point.x - frame.width / 2, y: point.y - frame.height / 2)
+        if frame.origin != origin { setFrameOrigin(origin) }
         if !isVisible { orderFrontRegardless() }
     }
 }
@@ -328,6 +327,8 @@ final class GroupPanel: NSPanel {
     private var destination: Command?
     private var dragPoint = CGPoint.zero
     private weak var draggingCard: GroupCard?
+    private weak var insertionCard: GroupCard?
+    private var dragFeedback: (target: UUID?, action: DropAction?, hint: String)?
     private var dragPreview: GroupDragPreview?
     private var cursorPushed = false
     private var canPreview = false
@@ -682,7 +683,7 @@ final class GroupPanel: NSPanel {
                 RunLoop.main.add(timer, forMode: .common)
             }
         }
-        for item in cards where item.insertion != nil { item.insertion = nil }
+        var insertion: GroupCard?
         var action: DropAction?
         destination = nil
         var hint = "左右拖动排序，拖出浮窗移出此组"
@@ -699,7 +700,8 @@ final class GroupPanel: NSPanel {
             let location = grid.convert(point, from: nil)
             if let hit = cards.first(where: { $0.frame.insetBy(dx: -3, dy: -3).contains(location) }), hit !== card {
                 let after = location.x > hit.frame.midX
-                hit.insertion = after
+                insertion = hit
+                if hit.insertion != after { hit.insertion = after }
                 destination = .reorder(key, hit.entry.id, after)
                 hint = "松手调整成员顺序"
             }
@@ -710,9 +712,17 @@ final class GroupPanel: NSPanel {
         } else if !frame.contains(screen) {
             hint = "松手取消"
         }
+        if insertionCard !== insertion {
+            insertionCard?.insertion = nil
+            insertionCard = insertion
+        }
         scrollDuringDrag(at: local)
-        updateHeader(hint)
-        bar.markMemberDrop(target?.0, action: action, image: card.entry.image)
+        // Moving within the same drop zone only needs to move the preview.
+        if dragFeedback?.hint != hint { updateHeader(hint) }
+        if dragFeedback == nil || dragFeedback?.target != target?.0 || dragFeedback?.action != action {
+            bar.markMemberDrop(target?.0, action: action, image: card.entry.image)
+        }
+        dragFeedback = (target?.0, action, hint)
     }
 
     private func scrollDuringDrag(at point: CGPoint) {
@@ -763,7 +773,9 @@ final class GroupPanel: NSPanel {
             cursorPushed = false
             NSCursor.pop()
         }
-        for card in cards { card.insertion = nil }
+        insertionCard?.insertion = nil
+        insertionCard = nil
+        dragFeedback = nil
         destination = nil
         host?.strip.markMemberDrop(nil, action: nil, image: nil)
         updateHeader()

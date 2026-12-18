@@ -84,6 +84,26 @@ struct SplitSmoke {
         func overlay<T: NSPanel>(_ type: T.Type) -> T? {
             NSApp.windows.compactMap { $0 as? T }.first(where: \.isVisible)
         }
+        func covered(_ mask: SplitResizePreview, area: CGRect, count: Int) -> Bool {
+            guard mask.frame == display.flipped(area), mask.isOpaque, mask.backgroundColor.alphaComponent == 1,
+                  let tiles = mask.contentView?.subviews.compactMap({ $0 as? NSVisualEffectView }) else { return false }
+            return tiles.count == count && tiles.allSatisfy { $0.blendingMode == .withinWindow }
+        }
+        // Exercise the real AppKit drag path without moving the user's mouse.
+        // Grab two points off-center to check that the grip offset is preserved.
+        func send(_ type: NSEvent.EventType, to divider: SplitDivider, at point: CGPoint? = nil, clicks: Int = 1) {
+            let screen = point.map { CGPoint(x: $0.x, y: display.primaryTop - $0.y) }
+                ?? CGPoint(x: divider.frame.midX, y: divider.frame.midY)
+            let local = divider.convertPoint(fromScreen: CGPoint(x: screen.x + 2, y: screen.y - 2))
+            divider.sendEvent(NSEvent.mouseEvent(with: type, location: local, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: divider.windowNumber,
+                context: nil, eventNumber: 1, clickCount: clicks, pressure: 1)!)
+        }
+        func drain() throws {
+            var done = false
+            actions.drain { done = true }
+            try until("window commands drained") { done }
+        }
         func pickerKey(_ code: UInt16, _ text: String) throws {
             guard let picker = overlay(SplitPicker.self), let key = NSEvent.keyEvent(with: .keyDown, location: .zero,
                   modifierFlags: [], timestamp: 0, windowNumber: picker.windowNumber, context: nil,
@@ -94,16 +114,16 @@ struct SplitSmoke {
         }
         // Feed pointer samples directly, without posting input into the user's
         // session. Use real cross-process window movement and WindowServer reads.
-        func moveFixture(_ position: Int, to rect: CGRect) throws {
+        func moveFixture(_ position: Int, to rect: CGRect, presentedAt final: CGRect? = nil) throws {
             guard let target = controller.targets([allKeys[position]]).first,
                   target.window.pid == pid, let from = AX.frame(target.window.element) else {
                 throw Failure(message: "fixture identity")
             }
             var result: SplitResult?
             actions.placeSplit([SplitMove(target: target, from: from, to: rect)]) { result = $0 }
-            try until("moving fixture") {
+            try until("window \(position) presented at \(final ?? rect)") {
                 result == .applied && WindowServer.surfaces()?.contains(where: {
-                    $0.belongs(to: target.window) && $0.frame == rect
+                    $0.belongs(to: target.window) && $0.frame == (final ?? rect)
                 }) == true
             }
         }
@@ -185,11 +205,47 @@ struct SplitSmoke {
         button.performClick(nil)
         try until("pair and divider") { frames() == [half[.left],half[.right]] && overlay(SplitDivider.self) != nil }
         guard order.slots.count == 2, let divider = overlay(SplitDivider.self) else { throw Failure(message: "unexpected group") }
-        divider.handle.adjust?(CGPoint(x: display.workArea.minX + 120, y: display.workArea.midY))
-        try until("minimum width") { frames().first?.width == 280 && divider.frame.midX == display.workArea.minX + 280 }
+        let narrow = CGPoint(x: display.workArea.minX + 120, y: display.workArea.midY)
+        send(.leftMouseDown, to: divider)
+        send(.leftMouseDragged, to: divider, at: narrow)
+        try drain()
+        guard let mask = overlay(SplitResizePreview.self), mask.ignoresMouseEvents, !mask.canBecomeKey,
+              covered(mask, area: display.workArea, count: 2), frames() == [half[.left],half[.right]],
+              divider.frame.midX == half.boundary else { throw Failure(message: "changed windows during preview") }
+        divider.handle.cancelOperation(nil)
+        send(.leftMouseUp, to: divider, at: narrow)
+        try drain()
+        guard !mask.isVisible, !divider.handle.dragging, frames() == [half[.left],half[.right]]
+        else { throw Failure(message: "cancelled resize committed") }
+        send(.leftMouseDown, to: divider)
+        send(.leftMouseDragged, to: divider, at: narrow)
+        send(.leftMouseUp, to: divider)
+        guard overlay(SplitResizePreview.self) == nil, frames() == [half[.left],half[.right]]
+        else { throw Failure(message: "returning to the start left a mask") }
+        send(.leftMouseDown, to: divider)
+        send(.leftMouseDragged, to: divider, at: narrow)
+        send(.leftMouseUp, to: divider, at: narrow)
+        try until("minimum width") {
+            frames().first?.width == 280 && divider.frame.midX == display.workArea.minX + 280 && overlay(SplitResizePreview.self) == nil
+        }
+        let clamped = frames()
         let changed = SplitLayout(area: display.workArea, boundary: display.workArea.midX + 118)
-        for i in 1...118 { divider.handle.adjust?(CGPoint(x: display.workArea.midX + CGFloat(i), y: display.workArea.midY)) }
-        try until("resize to latest") { frames() == [changed[.left],changed[.right]] && divider.frame.midX == changed.boundary }
+        send(.leftMouseDown, to: divider)
+        for i in 0..<118 {
+            send(.leftMouseDragged, to: divider, at: CGPoint(x: display.workArea.midX + CGFloat(i), y: display.workArea.midY))
+        }
+        try drain()
+        guard let moving = overlay(SplitResizePreview.self), frames() == clamped,
+              let tiles = moving.contentView?.subviews.compactMap({ $0 as? NSVisualEffectView }),
+              let leftTile = tiles.min(by: { $0.frame.minX < $1.frame.minX }),
+              leftTile.frame.maxX + 2 == display.workArea.midX.rounded() + 117 - display.workArea.minX
+        else { throw Failure(message: "mask did not follow pointer independently of windows") }
+        send(.leftMouseUp, to: divider, at: CGPoint(x: changed.boundary, y: display.workArea.midY))
+        guard moving.isVisible else { throw Failure(message: "mask vanished before the resize completed") }
+        try until("resize to latest") {
+            frames() == [changed[.left],changed[.right]] && divider.frame.midX == changed.boundary && !moving.isVisible
+        }
+        print("PASS opaque resize mask through handover, cancel, return to origin, 118 drag samples, exact release")
         guard let join: NSButton = find(overlay(SplitJoinButton.self)?.contentView, where: {
             $0.accessibilityIdentifier() == "split-join" && $0.title == "成组"
         }) else { throw Failure(message: "join button absent") }
@@ -200,7 +256,8 @@ struct SplitSmoke {
         controller.update(panels: [panel], enabled: true)
         order.dissolve(order.slots[0].id)
         controller.update(panels: [panel], enabled: true)
-        divider.handle.adjust?(nil)
+        send(.leftMouseDown, to: divider, clicks: 2)
+        send(.leftMouseUp, to: divider, clicks: 2)
         try until("equalize after dissolve") { frames() == [half[.left],half[.right]] && divider.frame.midX == half.boundary }
         let other = controller.targets([keys[1]])[0]
         actions.perform(.minimize, on: other.window, app: app) { _ in }
@@ -251,7 +308,7 @@ struct SplitSmoke {
         guard pairMenu.item(withTitle: "还原分屏前布局") == nil, pairMenu.item(withTitle: "解除联动") != nil
         else { throw Failure(message: "unavailable previous layout") }
         print("PASS live split handoff without moving either window")
-        print("PASS top preview/exit, all zones, release, chooser, Esc, independent pair, minimum width, 118 resize requests, group, dissolve, equalize, minimize/resume, restore, menu with bar off, grouped split, drag away")
+        print("PASS top preview/exit, all zones, release, chooser, Esc, independent pair, minimum width, group, dissolve, equalize, minimize/resume, restore, menu with bar off, grouped split, drag away")
 
         controller.update(panels: [panel], enabled: true)
         order.reconcile(allKeys)
@@ -297,9 +354,20 @@ struct SplitSmoke {
             let next = grid.resized(seam, to: point, minimums: minimums)
             let expected = before.map { frame in grid.frames.firstIndex(of: frame).map { next.frames[$0] } ?? frame }
             guard let divider = visibleDividers()[seam] else { throw Failure(message: "absent \(seam)") }
-            divider.handle.adjust?(point)
+            if let point {
+                send(.leftMouseDown, to: divider)
+                send(.leftMouseDragged, to: divider, at: point)
+                let cells = grid.affected(by: seam)
+                let area = cells.reduce(CGRect.null) { $0.union(grid.frames[$1]) }
+                guard let mask = overlay(SplitResizePreview.self), covered(mask, area: area, count: cells.count),
+                      allFrames() == before else { throw Failure(message: "bad mask for \(grid.template) \(seam)") }
+                send(.leftMouseUp, to: divider, at: point)
+            } else {
+                send(.leftMouseDown, to: divider, clicks: 2)
+                send(.leftMouseUp, to: divider, clicks: 2)
+            }
             try until("resize \(grid.template) \(seam) to \(String(describing: point))") {
-                verifyGrid(next) && allFrames() == expected
+                verifyGrid(next) && allFrames() == expected && overlay(SplitResizePreview.self) == nil
             }
             return next
         }
@@ -396,10 +464,15 @@ struct SplitSmoke {
         }
         let detached = allFrames()[3]
         let adjusted = SplitGrid(.quarters, in: area).resized(.column, to: upLeft)
-        visibleDividers()[.column]?.handle.adjust?(upLeft)
+        guard let remaining = visibleDividers()[.column] else { throw Failure(message: "surviving divider missing") }
+        send(.leftMouseDown, to: remaining)
+        send(.leftMouseDragged, to: remaining, at: upLeft)
+        guard let partial = overlay(SplitResizePreview.self), covered(partial, area: area, count: 3)
+        else { throw Failure(message: "gap in partial grid mask") }
+        send(.leftMouseUp, to: remaining, at: upLeft)
         try until("surviving column remains linked") {
             let actual = allFrames()
-            return actual[3] == detached && adjusted.frames.indices.allSatisfy {
+            return !partial.isVisible && actual[3] == detached && adjusted.frames.indices.allSatisfy {
                 $0 == swap || actual.contains(adjusted.frames[$0])
             }
         }
@@ -417,8 +490,10 @@ struct SplitSmoke {
         controller.beginDrag(at: handle)
         // Release before the compositor presents the first movement sample.
         controller.sample(at: position, released: true)
-        try moveFixture(2, to: third.offsetBy(dx: -44, dy: third.minY == area.minY ? 72 : -72))
         let expectedThird = SplitLayout.detached(previous[2].size, at: position, grab: CGPoint(x: 0.5, y: 16), in: area)
+        // The controller can already have restored the original size by the
+        // next poll. Verify the write and the final composited frame.
+        try moveFixture(2, to: third.offsetBy(dx: -44, dy: third.minY == area.minY ? 72 : -72), presentedAt: expectedThird)
         try until("third original after reflow and swap") {
             var wanted = priorThree
             wanted[2] = expectedThird

@@ -382,15 +382,118 @@ final class SplitJoinButton: SplitOverlay {
     }
 }
 
+/// The affected area has a continuous backing. Rounded tiles composite against
+/// that backing, including when a divider moves across the original windows.
+final class SplitResizePreview: SplitOverlay {
+    private let area: CGRect
+    private let seam: SplitSeam
+    private let surface = FlippedView()
+    private var tiles = [Int: NSView]()
+    private let grip = NSView()
+
+    init(grid: SplitGrid, seam: SplitSeam, members: [Int: SplitChoice], focused: UUID?, on display: Display) {
+        self.seam = seam
+        area = members.keys.reduce(CGRect.null) { $0.union(grid.frames[$1]) }
+        super.init(title: "调整分屏")
+        ignoresMouseEvents = true
+        backgroundColor = NSColor(srgbRed: 0.105, green: 0.11, blue: 0.125, alpha: 1)
+        isOpaque = true
+        level = .init(rawValue: NSWindow.Level.floating.rawValue + 2)
+        setFrame(display.flipped(area), display: false)
+        surface.frame = CGRect(origin: .zero, size: area.size)
+        surface.appearance = NSAppearance(named: .darkAqua)
+        surface.wantsLayer = true
+        surface.layer?.backgroundColor = backgroundColor.cgColor
+        contentView = surface
+        for (cell, member) in members {
+            let tile = Self.tile(for: member, active: member.id == focused)
+            surface.addSubview(tile)
+            tiles[cell] = tile
+        }
+        Glass.clip(grip, radius: seam == .center ? 9 : 3)
+        grip.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        grip.layer?.borderColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        grip.layer?.borderWidth = 1
+        surface.addSubview(grip)
+    }
+
+    private static func tile(for member: SplitChoice, active: Bool) -> NSView {
+        let tile = NSVisualEffectView()
+        tile.material = .hudWindow
+        tile.blendingMode = .withinWindow
+        tile.state = .active
+        Glass.clip(tile, radius: 10)
+        tile.layer?.cornerCurve = .continuous
+        tile.layer?.backgroundColor = NSColor.white.withAlphaComponent(active ? 0.20 : 0.14).cgColor
+        tile.layer?.borderWidth = 1
+        tile.layer?.borderColor = NSColor.white.withAlphaComponent(active ? 0.65 : 0.32).cgColor
+        let name = member.app
+        let title = member.title.isEmpty ? name : member.title
+        tile.setAccessibilityElement(true)
+        tile.setAccessibilityRole(.group)
+        tile.setAccessibilityLabel(title)
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 4
+        if let icon = member.icon {
+            let image = NSImageView(image: icon)
+            image.imageScaling = .scaleProportionallyUpOrDown
+            let width = image.widthAnchor.constraint(equalToConstant: 32)
+            width.priority = .defaultHigh
+            width.isActive = true
+            image.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            stack.addArrangedSubview(image)
+        }
+        for (text, primary) in [(title, true), (name, false)] where !text.isEmpty && (primary || text != title) {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: primary ? 14 : 12, weight: primary ? .semibold : .regular)
+            label.textColor = .white.withAlphaComponent(primary ? 1 : 0.75)
+            label.alignment = .center
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            stack.addArrangedSubview(label)
+        }
+        tile.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: tile.widthAnchor, multiplier: 0.92)
+        ])
+        return tile
+    }
+
+    func present(_ grid: SplitGrid, at point: CGPoint) {
+        for (cell, tile) in tiles {
+            let rect = grid.frames[cell].offsetBy(dx: -area.minX, dy: -area.minY)
+            let inset = min(2, (rect.width - 1) / 2, (rect.height - 1) / 2)
+            let frame = rect.insetBy(dx: inset, dy: inset)
+            if tile.frame != frame { tile.frame = frame }
+        }
+        if let hit = grid.handles(occupied: Set(tiles.keys))[seam] {
+            let center = seam == .center
+            let w: CGFloat = center ? 18 : (seam.vertical ? 6 : 36)
+            let h: CGFloat = center ? 18 : (seam.vertical ? 36 : 6)
+            let x = center || seam.vertical ? hit.midX : min(hit.maxX - w/2, max(hit.minX + w/2, point.x))
+            let y = center || !seam.vertical ? hit.midY : min(hit.maxY - h/2, max(hit.minY + h/2, point.y))
+            grip.frame = CGRect(x: x - area.minX - w/2, y: y - area.minY - h/2, width: w, height: h)
+        }
+        if !isVisible { orderFrontRegardless() }
+    }
+}
+
 final class SplitHandle: NSView {
     let seam: SplitSeam
     var primaryTop: CGFloat = 0
     var gripCenter: CGFloat? { didSet { if oldValue != gripCenter { needsDisplay = true } } }
+    var preview: ((CGPoint?) -> Void)?
     var adjust: ((CGPoint?) -> Void)?
     var hover: (() -> Void)?
     var contextMenu: (() -> NSMenu?)?
     var active = false { didSet { needsDisplay = true } }
     private var offset: CGPoint?
+    private var escapeTimer: Timer?
     var dragging: Bool { offset != nil }
     private var tracking: NSTrackingArea?
 
@@ -398,17 +501,32 @@ final class SplitHandle: NSView {
         self.seam = seam
         super.init(frame: .zero)
         let axis = seam == .center ? "宽度和高度" : (seam.vertical ? "宽度" : "高度")
-        toolTip = "拖动调整\(axis)，双击等分，右键查看更多操作"
+        toolTip = "拖动预览\(axis)，松手应用，Esc 取消，双击等分"
         setAccessibilityLabel("分屏分隔线，调整" + axis)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    func checkRelease() {
+        // Let a queued mouse-up commit its exact position. A later press
+        // must never be cancelled by this drag's fallback.
+        let timer = escapeTimer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.dragging, self.escapeTimer === timer, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            self.cancelDrag()
+        }
+    }
+    private func stopTracking() {
+        offset = nil
+        escapeTimer?.invalidate()
+        escapeTimer = nil
+    }
     func cancelDrag() {
         guard offset != nil || active else { return }
-        offset = nil
+        let dragged = escapeTimer != nil
+        stopTracking()
+        if dragged { preview?(nil) }
         active = false
-        needsDisplay = true
     }
     override func viewDidHide() {
         super.viewDidHide()
@@ -429,26 +547,37 @@ final class SplitHandle: NSView {
     override func mouseEntered(with event: NSEvent) { active = true; if !dragging { hover?() } }
     override func mouseExited(with event: NSEvent) { if !dragging { active = false } }
     override func mouseDown(with event: NSEvent) {
+        cancelDrag()
         if event.clickCount >= 2 { adjust?(nil); return }
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
-        offset = CGPoint(x: event.locationInWindow.x - bounds.midX, y: event.locationInWindow.y - bounds.midY)
+        offset = CGPoint(x: seam == .row ? 0 : event.locationInWindow.x - bounds.midX,
+                         y: seam.vertical ? 0 : event.locationInWindow.y - bounds.midY)
         active = true
     }
 
-    // AppKit reports bottom-left coordinates. Use the global pointer while
-    // the panel moves under it and preserve the initial grip offset.
-    private func dragPoint(_ offset: CGPoint) -> CGPoint {
-        let pt = NSEvent.mouseLocation
+    // Use the freshest sample during motion and the exact release event on
+    // mouse-up. The real handle stays fixed until the resize is accepted.
+    private func dragPoint(_ event: NSEvent, offset: CGPoint) -> CGPoint {
+        let live = event.type == .leftMouseDragged && NSEvent.pressedMouseButtons & 1 != 0
+        let pt = live ? NSEvent.mouseLocation : (window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
         return CGPoint(x: pt.x - offset.x, y: primaryTop - pt.y + offset.y)
     }
     override func mouseDragged(with event: NSEvent) {
-        if let offset { adjust?(dragPoint(offset)) }
+        guard let offset else { return }
+        if escapeTimer == nil {
+            escapeTimer = TaskbarView.watchEscape { [weak self] in self?.cancelDrag() }
+        }
+        preview?(dragPoint(event, offset: offset))
     }
     override func mouseUp(with event: NSEvent) {
-        if let offset { adjust?(dragPoint(offset)) }
-        offset = nil
+        guard let offset else { return }
+        let point = dragPoint(event, offset: offset)
+        let dragged = escapeTimer != nil
+        stopTracking()
         active = bounds.contains(event.locationInWindow)
+        if dragged { adjust?(point) }
     }
+    override func cancelOperation(_ sender: Any?) { cancelDrag() }
     override func rightMouseDown(with event: NSEvent) {
         if let menu = contextMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
@@ -504,7 +633,7 @@ final class SplitDivider: SplitOverlay {
         contentView = handle
         if seam == .center { level = .init(rawValue: NSWindow.Level.floating.rawValue + 1) }
         value.ignoresMouseEvents = true
-        value.level = .init(rawValue: NSWindow.Level.floating.rawValue + 2)
+        value.level = .init(rawValue: NSWindow.Level.floating.rawValue + 3)
         let surface = NSView(frame: CGRect(x: 0, y: 0, width: 142, height: 30))
         value.setContentSize(surface.frame.size)
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -517,7 +646,8 @@ final class SplitDivider: SplitOverlay {
     func position(_ hit: CGRect, on display: Display, crossing: CGRect?) {
         let rect = display.flipped(hit)
         handle.primaryTop = display.primaryTop
-        if frame != rect { setFrame(rect, display: true) }
+        if frame.size != rect.size { setFrame(rect, display: false) }
+        else if frame.origin != rect.origin { setFrameOrigin(rect.origin) }
         // Put the axis grips away from the two-axis grip and from each other.
         if let crossing, handle.seam != .center {
             let cut = display.flipped(crossing)
@@ -528,22 +658,29 @@ final class SplitDivider: SplitOverlay {
         } else { handle.gripCenter = nil }
     }
 
-    func feedback(_ grid: SplitGrid, on display: Display) {
-        label.stringValue = grid.feedback(for: handle.seam)
+    func feedback(_ grid: SplitGrid, on display: Display, tracking: Bool = false) {
+        let text = grid.feedback(for: handle.seam)
+        if label.stringValue != text { label.stringValue = text }
         let area = display.flipped(grid.area)
         let pt = NSEvent.mouseLocation
         let x = min(area.maxX - 146, max(area.minX + 4, pt.x - 71))
         let y = max(area.minY + 4, pt.y + 58 > area.maxY ? pt.y - 56 : pt.y + 26)
-        value.show(CGRect(x: x, y: y, width: 142, height: 30))
+        let origin = CGPoint(x: x, y: y)
+        if value.frame.origin != origin { value.setFrameOrigin(origin) }
+        if !value.isVisible { value.orderFrontRegardless() }
         hide?.cancel()
+        guard !tracking else { return }
         let later = DispatchWorkItem { [weak self] in self?.value.orderOut(nil) }
         hide = later
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: later)
     }
-    func dismiss() {
+    func hideFeedback() {
         hide?.cancel()
-        handle.cancelDrag()
         if value.isVisible { value.orderOut(nil) }
+    }
+    func dismiss() {
+        hideFeedback()
+        handle.cancelDrag()
         if isVisible { orderOut(nil) }
     }
 }

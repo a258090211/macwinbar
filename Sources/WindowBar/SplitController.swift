@@ -16,12 +16,20 @@ private final class SplitLink {
     let dividers: [SplitSeam: SplitDivider]
     var minimums = [Int: CGSize]()
     var writing = false
+    var mask: SplitResizePreview?
     var pending: Adjustment?
     var mismatch = [UUID: TimeInterval]()
     var suggestOnFirstShow = false
 
     var members: [UUID] { slots.keys.sorted().compactMap { slots[$0] } }
     var dragging: Bool { dividers.values.contains { $0.handle.dragging } }
+
+    func cancelMask() {
+        guard let mask else { return }
+        mask.orderOut(nil)
+        self.mask = nil
+        for divider in dividers.values { divider.hideFeedback() }
+    }
 
     init(screen: UInt32, grid: SplitGrid, slots: [Int: UUID]) {
         self.screen = screen
@@ -97,7 +105,7 @@ final class SplitController {
         let automatic: Bool
         let newcomer: Bool
         let display: Display
-        let original: CGRect
+        var original: CGRect
         var frame: CGRect
         let ticket: UUID
         let session: UUID
@@ -170,6 +178,10 @@ final class SplitController {
 
     func cancelGesture() {
         request = UUID()
+        for link in links where link.dragging || link.mask != nil {
+            for divider in link.dividers.values { divider.handle.cancelDrag() }
+            link.cancelMask()
+        }
         clearDrag()
         notice.dismiss()
         choosing = nil
@@ -241,6 +253,7 @@ final class SplitController {
 
     private func remove(_ link: SplitLink, forget: Bool = true) {
         if shortcutLink == link.id { dismissShortcut() }
+        link.cancelMask()
         for divider in link.dividers.values { divider.dismiss() }
         if forget {
             for key in link.members { tiles[key] = nil }
@@ -416,14 +429,21 @@ final class SplitController {
             switch result {
             case .applied:
                 self.refresh([target])
+                // A menu split can start after the window reached its first
+                // tile but before that placement's completion recorded it.
+                // The serial writer has delivered both results in order here.
+                var placed = anchor
+                if !anchor.automatic, let saved = self.tile(for: anchor.key, at: from)?.original {
+                    placed.original = saved
+                }
                 self.tiles[anchor.key] = Tile(screen: anchor.display.screenID, area: anchor.display.workArea,
-                                              frame: anchor.frame, original: anchor.original)
+                                              frame: anchor.frame, original: placed.original)
                 // A new mouse-down cancels follow-up work, never the record
                 // of a frame already committed by the AX queue.
                 self.updateMonitor()
                 guard self.request == anchor.ticket else { return }
                 if anchor.automatic { self.fillVacancies(anchor, target: target) }
-                else { self.offer(anchor) }
+                else { self.offer(placed) }
             case .stale where attempt < 3:
                 // WindowServer can report the release point a few frames before
                 // AX. Retry a failed preflight, never relax the write checks.
@@ -651,6 +671,10 @@ final class SplitController {
         updateMonitor()
         position(link, on: screen)
         for (seam, divider) in link.dividers {
+            divider.handle.preview = { [weak self, weak link] point in
+                guard let self, let link else { return }
+                self.previewResize(link, seam: seam, point: point)
+            }
             divider.handle.adjust = { [weak self, weak link] point in
                 guard let link else { return }
                 self?.resize(link, .init(seam: seam, point: point))
@@ -688,7 +712,7 @@ final class SplitController {
         if NSEvent.pressedMouseButtons & 1 == 0 {
             for link in links {
                 for divider in link.dividers.values where divider.handle.dragging {
-                    divider.handle.cancelDrag()
+                    divider.handle.checkRelease()
                 }
             }
         }
@@ -747,21 +771,58 @@ final class SplitController {
         }
     }
 
-    // All cuts in a grid share a single in-flight write. Collapse pointer
-    // samples to the newest one, then recompute from the last accepted grid.
+    private func previewResize(_ link: SplitLink, seam: SplitSeam, point: CGPoint?) {
+        guard let divider = link.dividers[seam] else { return }
+        guard let point else { link.cancelMask(); return }
+        guard !link.writing, let screen = displays.first(where: { $0.screenID == link.screen }) else {
+            divider.handle.cancelDrag()
+            return
+        }
+        if link.mask == nil {
+            let cells = link.grid.affected(by: seam).intersection(link.slots.keys).sorted()
+            let members = targets(cells.compactMap { link.slots[$0] })
+            guard !cells.isEmpty, members.count == cells.count else {
+                divider.handle.cancelDrag()
+                return
+            }
+            let focus = index.focused
+            let selected = members.first { $0.window.element == focus }?.window.id
+            let choices = members.map {
+                SplitChoice(id: $0.window.id, title: $0.window.title, app: $0.app.localizedName ?? "", icon: $0.app.icon)
+            }
+            link.mask = SplitResizePreview(grid: link.grid, seam: seam,
+                                           members: Dictionary(uniqueKeysWithValues: zip(cells, choices)),
+                                           focused: selected, on: screen)
+        }
+        let draft = link.grid.resized(seam, to: point, minimums: link.minimums)
+        link.mask?.present(draft, at: point)
+        divider.feedback(draft, on: screen, tracking: true)
+    }
+
+    // Only releases and explicit resets enter the write queue. Validate every
+    // target against the unchanged layout before committing or learning limits.
     private func resize(_ link: SplitLink, _ adjustment: SplitLink.Adjustment) {
         guard links.contains(where: { $0 === link }) else { return }
         if link.writing { link.pending = adjustment; return }
         let next = link.grid.resized(adjustment.seam, to: adjustment.point, minimums: link.minimums)
         let cells = link.slots.keys.sorted().filter { link.grid.frames[$0] != next.frames[$0] }
-        guard !cells.isEmpty else { return }
+        guard !cells.isEmpty else { link.cancelMask(); return }
         let members = targets(cells.compactMap { link.slots[$0] })
-        guard members.count == cells.count else { return }
+        guard members.count == cells.count else { link.cancelMask(); return }
+        if let mask = link.mask, let point = adjustment.point {
+            // The last drag sample and the release can differ. Keep the cover
+            // up through the write and any retries for minimum sizes.
+            mask.present(next, at: point)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak link, weak mask] in
+                guard let link, let mask, link.mask === mask else { return }
+                link.cancelMask()
+            }
+        }
         let moves = zip(cells, members).map { cell, member in
             SplitMove(target: member, from: link.grid.frames[cell], to: next.frames[cell])
         }
         link.writing = true
-        actions.placeSplit(moves) { [weak self, weak link] result in
+        let finish: (SplitResult) -> Void = { [weak self, weak link] result in
             guard let self, let link else { return }
             link.writing = false
             guard self.links.contains(where: { $0 === link }),
@@ -774,6 +835,8 @@ final class SplitController {
                 for (i, key) in link.slots { self.tiles[key]?.frame = next.frames[i] }
                 self.position(link, on: screen)
                 link.dividers[adjustment.seam]?.feedback(next, on: screen)
+                link.mask?.orderOut(nil)
+                link.mask = nil
             case let .limited(index, width):
                 if self.learnLimit(link, cell: cells[index], width: width) {
                     requested = requested ?? adjustment
@@ -787,7 +850,29 @@ final class SplitController {
                 self.checkLinks()
             }
             if let requested { self.resize(link, requested) }
+            else { link.cancelMask() }
             if !link.writing && !link.dragging { self.refresh(members) }
+        }
+        actions.placeSplit(moves) { [weak link] result in
+            guard result == .applied, link?.mask != nil else { finish(result); return }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+            Self.whenPresented(moves, deadline: deadline) { finish(result) }
+        }
+    }
+
+    // AX can report success before the compositor shows the new frames.
+    // Bound the wait if a window disappears or its app stops responding.
+    private static func whenPresented(_ moves: [SplitMove], deadline: TimeInterval, completion: @escaping () -> Void) {
+        let rows = WindowServer.surfaces() ?? []
+        let ready = moves.allSatisfy { move in
+            rows.contains { $0.layer == 0 && $0.belongs(to: move.target.window) && SplitLayout.close($0.frame, move.to) }
+        }
+        if ready || ProcessInfo.processInfo.systemUptime >= deadline {
+            completion()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) {
+            whenPresented(moves, deadline: deadline, completion: completion)
         }
     }
 
