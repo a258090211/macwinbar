@@ -31,8 +31,10 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandar
     static var build: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0 }
 
     var reminderChanged: ((String?) -> Void)?
+    var canCheckChanged: (() -> Void)?
     var prepareForRelaunch: (() -> Void)?
     private var controller: SPUStandardUpdaterController?
+    private var canCheckObservation: NSKeyValueObservation?
     private(set) var pendingVersion: String? {
         didSet { if oldValue != pendingVersion { reminderChanged?(pendingVersion) } }
     }
@@ -41,26 +43,31 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUStandar
         // A bare executable launched with swift run has no installable host bundle.
         guard controller == nil, Bundle.main.bundleURL.pathExtension == "app",
               Bundle.main.infoDictionary?["SUFeedURL"] != nil else { return }
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
+        let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
+        controller = updater
+        canCheckObservation = updater.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.canCheckChanged?() }
+        }
     }
 
-    func addCommands(to menu: NSMenu) {
-        guard let controller else { return }
-        let updater = controller.updater
+    var canCheck: Bool { controller?.updater.canCheckForUpdates == true }
+    var automatic: Bool? { controller?.updater.automaticallyChecksForUpdates }
+
+    func setAutomatic(_ enabled: Bool) {
+        controller?.updater.automaticallyChecksForUpdates = enabled
+    }
+
+    func check() {
+        guard canCheck else { return }
+        NSApp.activate()
+        controller?.checkForUpdates(nil)
+    }
+
+    func addCheck(to menu: NSMenu) {
+        guard controller != nil else { return }
         let title = pendingVersion.map { "查看更新 \($0)…" } ?? "检查更新…"
-        let check = menu.command(title, symbol: "arrow.down.circle") { [weak controller] in
-            guard let controller, controller.updater.canCheckForUpdates else { return }
-            NSApp.activate()
-            controller.checkForUpdates(nil)
-        }
-        check.isEnabled = updater.canCheckForUpdates
-        let automatic = menu.command("自动检查更新") { [weak updater] in
-            guard let updater else { return }
-            updater.automaticallyChecksForUpdates.toggle()
-        }
-        automatic.state = updater.automaticallyChecksForUpdates ? .on : .off
-        automatic.toolTip = "每天检查一次，安装前会征求你的同意"
-        menu.addItem(.separator())
+        let item = menu.command(title, symbol: "arrow.down.circle") { [weak self] in self?.check() }
+        item.isEnabled = canCheck
     }
 
     // Sparkle can fall back to restricted metadata for an invalid feed. Our

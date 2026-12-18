@@ -9,17 +9,14 @@ struct DrawerEntry {
     let badge: String?
 }
 
-private final class DrawerList: NSView {
-    override var isFlipped: Bool { true }
-}
-
 private final class DrawerRow: NSButton, NSDraggingSource {
     var open: (() -> Void)?
     var restore: ((NSPoint?) -> Void)?
     var options: (() -> NSMenu?)?
+    var contextChanged: ((Bool) -> Void)?
     private var start: NSPoint?
     private let entry: DrawerEntry
-    private var hovered = false { didSet { needsDisplay = true } }
+    private var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
 
     init(entry: DrawerEntry, frame: NSRect) {
         self.entry = entry
@@ -33,7 +30,7 @@ private final class DrawerRow: NSButton, NSDraggingSource {
         action = #selector(launch)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
                                       owner: self, userInfo: nil))
-        let back = NSButton(image: NSImage(systemSymbolName: "arrow.down.to.line", accessibilityDescription: "移出抽屉")!,
+        let back = NSButton(image: NSImage(systemSymbolName: "arrow.down.to.line", accessibilityDescription: "移出抽屉") ?? NSImage(),
                             target: self, action: #selector(removeEntry))
         back.isBordered = false
         back.frame = NSRect(x: bounds.width - 36, y: 7, width: 30, height: 30)
@@ -49,7 +46,11 @@ private final class DrawerRow: NSButton, NSDraggingSource {
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
     override func rightMouseDown(with event: NSEvent) {
-        if let menu = options?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+        if let menu = options?() {
+            contextChanged?(true)
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            contextChanged?(false)
+        }
     }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
@@ -88,7 +89,7 @@ private final class DrawerRow: NSButton, NSDraggingSource {
                          operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        let width = bounds.width - 94
+        let width = max(1, bounds.width - 94)
         let primary: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium),
                                                      .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
         var detail = primary
@@ -112,11 +113,12 @@ private final class DrawerRow: NSButton, NSDraggingSource {
 /// A non-activating panel keeps the current document in front while browsing.
 final class Drawer: NSPanel {
     private weak var host: TaskbarPanel?
-    private let surface = NSView()
+    private let surface = GlassSurface(radius: Glass.launchpadRadius)
     private let scroll = NSScrollView()
-    private let list = DrawerList()
+    private let list = FlippedView()
     private let caption = NSTextField(labelWithString: "应用抽屉")
     private let add = NSButton()
+    private var contextOpen = false
     var choose: (() -> Void)?
     var open: ((DrawerEntry) -> Void)?
     var options: ((DrawerEntry) -> NSMenu?)?
@@ -155,7 +157,7 @@ final class Drawer: NSPanel {
     @objc private func insertEntry() { dismiss(); choose?() }
 
     func toggle(from panel: TaskbarPanel, at anchor: NSView, entries: [DrawerEntry]) {
-        if isVisible { dismiss(); return }
+        if isVisible { let same = host === panel; dismiss(); if same { return } }
         let screen = panel.display.visible
         let width = min(312, screen.width - 24)
         let height = min(max(140, CGFloat(entries.count) * 46 + 54), min(450, screen.height - 90))
@@ -163,12 +165,12 @@ final class Drawer: NSPanel {
         let rect = NSRect(x: floor(max(screen.minX+8, min(screen.maxX-width-8, x))),
                           y: panel.frame.maxY + 10, width: width, height: height)
         host = panel
-        panel.showingLauncher = true
+        panel.setLauncher(self, visible: true)
         setFrame(rect, display: false)
         surface.frame = NSRect(origin: .zero, size: rect.size)
         caption.frame = NSRect(x: 16, y: height-33, width: width-70, height: 20)
         add.frame = NSRect(x: width-42, y: height-38, width: 30, height: 30)
-        scroll.frame = NSRect(x: 7, y: 8, width: width-14, height: height-52)
+        scroll.frame = NSRect(x: 7, y: 8, width: width-14, height: max(1, height-52))
         list.subviews.forEach { $0.removeFromSuperview() }
         list.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: max(scroll.bounds.height, CGFloat(entries.count)*46))
         if entries.isEmpty {
@@ -181,6 +183,11 @@ final class Drawer: NSPanel {
         for (i, entry) in entries.enumerated() {
             let row = DrawerRow(entry: entry, frame: NSRect(x: 0, y: CGFloat(i) * 46, width: list.bounds.width-4, height: 44))
             row.options = { [weak self] in self?.options?(entry) }
+            row.contextChanged = { [weak self] open in
+                guard let self else { return }
+                self.contextOpen = open
+                if !open && self.isVisible { self.makeKey() }
+            }
             row.open = { [weak self] in self?.dismiss(); self?.open?(entry) }
             row.restore = { [weak self] point in self?.dismiss(); self?.putBack?(entry, point) }
             list.addSubview(row)
@@ -190,13 +197,19 @@ final class Drawer: NSPanel {
     }
 
     func dismiss() {
-        host?.showingLauncher = false
+        host?.setLauncher(self, visible: false)
         host = nil
         if isVisible { orderOut(nil) }
     }
     override func cancelOperation(_ sender: Any?) { dismiss() }
     override func resignKey() {
         super.resignKey()
-        DispatchQueue.main.async { [weak self] in if self?.isKeyWindow == false { self?.dismiss() } }
+        guard !contextOpen else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isKeyWindow, !self.contextOpen else { return }
+                self.dismiss()
+            }
+        }
     }
 }

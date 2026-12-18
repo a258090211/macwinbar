@@ -24,11 +24,11 @@ enum GroupThumbnails {
         guard !sources.isEmpty, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         else { return }
+        let windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
         for source in sources {
             if Task.isCancelled { return }
-            guard let window = content.windows.first(where: {
-                $0.windowID == source.number && $0.owningApplication?.processID == source.pid
-            }), let size = size(for: window.frame) else { continue }
+            guard let window = windows[source.number], window.owningApplication?.processID == source.pid,
+                  let size = size(for: window.frame) else { continue }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let config = SCStreamConfiguration()
             config.width = Int(size.width)

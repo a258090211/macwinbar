@@ -24,6 +24,7 @@ private final class Scenario: NSObject, NSApplicationDelegate {
     }
 }
 @main
+@MainActor
 struct TabTest {
     static func main() throws {
         let app = NSApplication.shared

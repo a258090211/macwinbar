@@ -21,6 +21,7 @@ struct GroupResult {
 final class WindowActions {
     private let queue = DispatchQueue(label: "local.windowbar.commands", qos: .userInteractive)
     private let lock = NSLock()
+    private let timeoutLock = NSLock()
     private var selection = UUID()
     private var previous: [UUID: CGRect] = [:]
 
@@ -111,13 +112,17 @@ final class WindowActions {
             WindowServer.groupIsInFront(ready.map(\.window), surfaces: surfaces))
         guard current(), !ready.isEmpty else { return result }
         if collapse {
+            var seen = Set<UUID>()
             result.stacking = surfaces.compactMap { surface in
-                ready.first { surface.belongs(to: $0.window) }?.window.id
+                guard let id = ready.first(where: { surface.belongs(to: $0.window) })?.window.id,
+                      seen.insert(id).inserted else { return nil }
+                return id
             }
         }
         // One writer per provider. Never substitute AXHidden for AXMinimized,
         // even when every visible window of this process is a group member.
-        let providers = Array(Dictionary(grouping: ready, by: { $0.window.pid }).values)
+        let grouped = Dictionary(grouping: ready, by: { $0.window.pid })
+        let providers = fast ? Array(grouped.values) : grouped.keys.sorted().compactMap { grouped[$0] }
         func apply(_ items: [GroupMember]) -> Set<UUID> {
             var failures = Set<UUID>()
             if !collapse, let first = items.first, items.contains(where: \.hidden) {
@@ -128,8 +133,8 @@ final class WindowActions {
                 guard current() else { break }
                 guard member.target.live, setMinimized(collapse, w.element),
                       Self.confirm(timeout: 0.65, {
-                          !current() || AX.bool(w.element, kAXMinimizedAttribute) == collapse
-                      }) else { failures.insert(w.id); continue }
+                          !current() || !member.target.live || AX.bool(w.element, kAXMinimizedAttribute) == collapse
+                      }), member.target.live else { failures.insert(w.id); continue }
             }
             return failures
         }
@@ -171,15 +176,9 @@ final class WindowActions {
 
     /// Match only ordinary windows on the current Space. No window contents or titles are captured.
     private static func visibleFrames() -> [pid_t: [CGRect]] {
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                  kCGNullWindowID) as? [[String: Any]] ?? []
         var frames: [pid_t: [CGRect]] = [:]
-        for window in windows {
-            guard window[kCGWindowLayer as String] as? Int == 0,
-                  let pid = window[kCGWindowOwnerPID as String] as? pid_t,
-                  let info = window[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: info as CFDictionary) else { continue }
-            frames[pid, default: []].append(rect)
+        for surface in WindowServer.surfaces() ?? [] where surface.layer == 0 {
+            frames[surface.pid, default: []].append(surface.frame)
         }
         return frames
     }
@@ -193,6 +192,7 @@ final class WindowActions {
     }
     private var fitted: [UUID: FittedWindow] = [:]
     private var lastAttempt: [UUID: TimeInterval] = [:]
+    private var skipped: [UUID: (frame: CGRect, target: CGRect)] = [:]
 
     func hasAvoidance(_ id: UUID) -> Bool {
         lock.withLock { fitted[id] != nil }
@@ -201,6 +201,15 @@ final class WindowActions {
     func fitMaximized(_ candidates: [(WindowTarget, Display)]) {
         queue.async { [self] in
             let frames = Self.visibleFrames()
+            var serverByPID: [pid_t: [CGWindowID: WindowServer.Window]]?
+            var fetchedServer = false
+            func serverWindows(for pid: pid_t) -> [CGWindowID: WindowServer.Window]? {
+                if !fetchedServer {
+                    fetchedServer = true
+                    serverByPID = WindowServer.listByPID()
+                }
+                return serverByPID?[pid]
+            }
             for (target, display) in candidates {
                 let window = target.window
                 guard target.live, !target.app.isHidden, !window.minimized, !window.fullScreen,
@@ -211,20 +220,32 @@ final class WindowActions {
                 // rectangle. Match the exact on-screen ID when the geometry lags.
                 if frames[window.pid]?.contains(where: { Self.matches($0, rect) }) != true {
                     guard let number = window.number, WindowServer.number(window.element) == number,
-                          WindowServer.list(pid: window.pid)?[number]?.onScreen == true else { continue }
+                          serverWindows(for: window.pid)?[number]?.onScreen == true else { continue }
                 }
                 let prior = lock.withLock { fitted[window.id] }
                 let ours = prior?.fitted == rect
                 if !ours { lock.withLock { fitted[window.id] = nil } }
                 let original = ours ? prior!.original : rect
-                guard display.coversWorkArea(original), rect != display.workArea else { continue }
+                let fit = display.workArea
+                guard display.coversWorkArea(original), rect != fit else { continue }
+                if let skip = skipped[window.id] {
+                    if skip.frame == rect && skip.target == fit { continue }
+                    skipped[window.id] = nil
+                }
                 let now = ProcessInfo.processInfo.systemUptime
                 if !ours, let last = lastAttempt[window.id], now - last < 4 { continue }
                 lastAttempt[window.id] = now
-                let fit = display.workArea
                 guard move(window.element, from: rect, to: fit) else { continue }
+                guard let actual = AX.frame(window.element) else { continue }
+                if Self.matches(actual, rect) {
+                    skipped[window.id] = (actual, fit)
+                    continue
+                }
+                if !Self.matches(actual, fit) {
+                    skipped[window.id] = (actual, fit)
+                }
                 lock.withLock {
-                    fitted[window.id] = FittedWindow(target: target, original: original, fitted: fit)
+                    fitted[window.id] = FittedWindow(target: target, original: original, fitted: actual)
                 }
             }
         }
@@ -237,6 +258,7 @@ final class WindowActions {
                 return Array(fitted.values)
             }
             lastAttempt.removeAll()
+            skipped.removeAll()
             for record in previous {
                 let target = record.target
                 guard target.live, let info = AX.info(target.window.element), !info.fullScreen,
@@ -258,6 +280,7 @@ final class WindowActions {
         }
         queue.async { [self] in
             lastAttempt = lastAttempt.filter { elements.contains($0.key) }
+            skipped = skipped.filter { elements.contains($0.key) }
         }
     }
 
@@ -281,6 +304,7 @@ final class WindowActions {
         switch command {
         case .close:
             guard let button = AX.child(target, kAXCloseButtonAttribute) else { return false }
+            AX.setTimeout(button)
             return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
         case .minimize:
             return setMinimized(true, target)
@@ -307,19 +331,24 @@ final class WindowActions {
             }
             return true
         case let .arrange(placement, screen):
-            guard AX.bool(target, "AXFullScreen") != true, AX.bool(target, kAXMinimizedAttribute) != true,
-                  let current = AX.frame(target) else { return false }
+            guard let info = AX.info(target), !info.fullScreen, info.minimized != true,
+                  let current = info.frame else { return false }
             let frame = screen.target(placement, current: current)
             guard move(target, from: current, to: frame) else { return false }
-            if frame != current {
-                lock.withLock { if previous[window.id] == nil { previous[window.id] = current } }
+            lock.withLock {
+                if frame != current, previous[window.id] == nil { previous[window.id] = current }
+                fitted[window.id] = nil
             }
             return show(target, owner: owner, app: app)
         case .restore:
-            guard let frame = lock.withLock({ previous[window.id] }), AX.bool(target, "AXFullScreen") != true,
-                  AX.bool(target, kAXMinimizedAttribute) != true, let current = AX.frame(target),
+            guard let frame = lock.withLock({ previous[window.id] }),
+                  let info = AX.info(target), !info.fullScreen, info.minimized != true,
+                  let current = info.frame,
                   move(target, from: current, to: frame) else { return false }
-            lock.withLock { previous[window.id] = nil }
+            lock.withLock {
+                previous[window.id] = nil
+                fitted[window.id] = nil
+            }
             return show(target, owner: owner, app: app)
         }
     }
@@ -341,14 +370,24 @@ final class WindowActions {
     }
 
     private func raise(_ element: AXUIElement, restoring: Bool = false) -> Bool {
+        dispatchPrecondition(condition: .onQueue(queue))
         // A native deminiaturize can keep the provider busy beyond its normal 120 ms timeout.
         // Give only that window time to acknowledge the raise. No delay on a prompt reply.
-        if restoring { AXUIElementSetMessagingTimeout(element, 0.6) }
-        defer { if restoring { AXUIElementSetMessagingTimeout(element, AX.windowTimeout) } }
+        // Guard the temporary timeout bump with timeoutLock (separate from main-thread `lock`).
         let action = kAXRaiseAction as CFString
-        let result = AXUIElementPerformAction(element, action)
+        let perform = { AXUIElementPerformAction(element, action) }
+        let result: AXError
+        if restoring {
+            result = timeoutLock.withLock {
+                AX.setTimeout(element, 0.6)
+                defer { AX.setTimeout(element, AX.windowTimeout) }
+                return perform()
+            }
+        } else {
+            result = perform()
+        }
         if result == .cannotComplete && !restoring {
-            return AXUIElementPerformAction(element, action) == .success
+            return perform() == .success
         }
         return result == .success
     }
@@ -416,7 +455,8 @@ final class WindowActions {
             if needsPosition { _ = position(current.origin) }
             return false
         }
-        if needsPosition, needsSize, let actual = AX.frame(target), actual.origin != frame.origin {
+        if needsPosition, needsSize, let actual = AX.frame(target),
+           abs(actual.origin.x - frame.origin.x) > 1 || abs(actual.origin.y - frame.origin.y) > 1 {
             // A few providers clamp a growing window before the new dimensions take effect.
             if !position(frame.origin) {
                 _ = resize(current.size)
@@ -483,12 +523,16 @@ extension WindowActions {
         // can block it behind that same transaction for hundreds of ms.
         guard let surfaces = WindowServer.surfaces(), moves.allSatisfy({ move in
             surfaces.contains { $0.layer == 0 && $0.belongs(to: move.target.window) }
-        }) else { completion(.stale); return }
+        }) else {
+            DispatchQueue.main.async { completion(.stale) }
+            return
+        }
         enqueueSplit(moves, focus: focus, restoring: restoring, raisePeers: raisePeers, completion: completion)
     }
 
     private func enqueueSplit(_ moves: [SplitMove], focus: UUID?, restoring: Bool, raisePeers: Bool,
                               completion: @escaping (SplitResult) -> Void) {
+        cancelSelection()
         queue.async { [self] in
             let result = applySplit(moves, restoring: restoring)
             if result == .applied, let chosen = moves.first(where: { $0.target.window.id == focus })?.target {

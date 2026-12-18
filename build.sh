@@ -18,7 +18,9 @@ iconutil -c icns "$tmp/WindowBar.iconset" -o "$app/Contents/Resources/WindowBar.
 
 # Ship only the Apple Silicon slices, including the updater's helper processes.
 ditto --arch arm64 --norsrc --noextattr "$bin/Sparkle.framework" "$fw"
-cp .build/artifacts/*/Sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE.txt"
+licenses=(.build/artifacts/*/Sparkle/LICENSE)
+test "${#licenses[@]}" = 1
+cp "${licenses[0]}" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 # SwiftPM links loose executables. Packaged apps must resolve the bundled framework.
 rpaths=(-add_rpath "@executable_path/../Frameworks")
 while IFS= read -r path; do
@@ -42,11 +44,12 @@ for item in "$base"/XPCServices/*.xpc "$base/Updater.app" "$base/Autoupdate" "$f
 done
 codesign --verify --deep --strict "$app"
 while IFS= read -r -d '' file; do
+    file -b "$file" | grep -q 'Mach-O' || continue
     if [[ "$(lipo -archs "$file")" != arm64 ]]; then
         echo "Expected arm64 only in $file" >&2
         exit 1
     fi
-done < <(find "$app" -type f -perm -100 -print0)
+done < <(find "$app" -type f -perm +111 -print0)
 if [[ -e "$out/WindowBar.app" ]]; then
     mv "$out/WindowBar.app" "$tmp/old.app"
 fi

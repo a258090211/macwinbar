@@ -9,7 +9,15 @@ version="$(read_key CFBundleShortVersionString)"
 account="$(read_key CFBundleIdentifier)"
 repo=https://github.com/a258090211/macwinbar
 feed="$repo/releases/latest/download/appcast.xml"
-test "$(read_key SUFeedURL)" = "$feed"
+actual_feed="$(read_key SUFeedURL)"
+if [[ "$version" == *-alpha* || "$version" == *-beta* || "$version" == *-rc* ]]; then
+    if [[ "$actual_feed" = "$feed" && "${ALLOW_PRERELEASE:-0}" != "1" ]]; then
+        echo "Refusing to package prerelease $version against the stable appcast feed. Set ALLOW_PRERELEASE=1 or use a beta SUFeedURL." >&2
+        exit 1
+    fi
+else
+    test "$actual_feed" = "$feed"
+fi
 notes="Releases/$version.md"
 test -s "$notes"
 output="$PWD/build/releases/v$version"

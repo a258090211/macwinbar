@@ -84,6 +84,50 @@ final class DockModeTests: XCTestCase {
         XCTAssertEqual(live, DockState(edge: .bottom, hidden: false, delays: .init(hover: 86400, push: 0.8)))
     }
 
+    func testUnreadableBackupSurvivesRestoreAndCannotBeOverwritten() throws {
+        let mode = DockMode(defaults: defaults, read: {
+            XCTFail("Should validate the backup before accessing Dock preferences")
+            throw DockError.unexpected
+        }, apply: { _, _ in XCTFail("Unexpected Dock change") })
+        for value: Any in [Data("broken".utf8), "wrong type"] {
+            defaults.set(value, forKey: "originalDockState")
+            XCTAssertThrowsError(try mode.restore()) { error in
+                guard case DockError.corruptBackup = error else { return XCTFail("Wrong error") }
+            }
+            XCTAssertTrue(mode.enabled)
+            try mode.enable()
+            XCTAssertEqual(defaults.object(forKey: "originalDockState") as? NSObject, value as? NSObject)
+        }
+    }
+
+    func testEmergencyResetOnlyClearsSuppressedDelaysAndArchivesBadData() throws {
+        let damaged = Data("bad backup".utf8)
+        defaults.set(damaged, forKey: "originalDockState")
+        var live = DockState(edge: .right, hidden: true, delays: .init(hover: 86_400, push: 0.7))
+        let mode = DockMode(defaults: defaults, read: { live }, apply: { _, after in live = after })
+        try mode.resetSuppressedDelays()
+        XCTAssertEqual(live, DockState(edge: .right, hidden: true, delays: .init(push: 0.7)))
+        XCTAssertFalse(mode.enabled)
+        let saved = defaults.persistentDomain(forName: namespace) ?? [:]
+        XCTAssertTrue(saved.contains { $0.key.hasPrefix("originalDockState.unreadable.") && $0.value as? Data == damaged })
+        live = DockState(edge: .left, hidden: false, delays: .init(hover: 95_000, push: 86_400))
+        try mode.resetSuppressedDelays()
+        XCTAssertEqual(live, DockState(edge: .left, hidden: false, delays: .init(hover: 95_000)))
+    }
+
+    func testValidBackupTakesPrecedenceOverEmergencyReset() throws {
+        let original = DockState(edge: .left, hidden: true, delays: .init(hover: 0.15, push: 0.7))
+        var live = original
+        let mode = DockMode(defaults: defaults, read: { live }, apply: { _, after in live = after })
+        try mode.enable()
+        XCTAssertThrowsError(try mode.resetSuppressedDelays())
+        XCTAssertEqual(live, original.replacement)
+        XCTAssertTrue(mode.enabled)
+        live.delays?.push = 0.3
+        try mode.restore()
+        XCTAssertEqual(live, DockState(edge: .left, hidden: true, delays: .init(hover: 0.15, push: 0.3)))
+    }
+
     func testCustomDelaysAndLaterEdits() {
         let state = DockState(edge: .right, hidden: true, delays: .init(hover: 0, push: 0.85))
         var active = state.replacement

@@ -5,8 +5,8 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
     private let launcher: Launcher
     private let field = NSSearchField()
     private let surface = LaunchSurface()
-    private let grid = LaunchGrid()
-    private let shelf = LaunchGrid()
+    private let grid = FlippedView()
+    private let shelf = FlippedView()
     private let hint = NSTextField(labelWithString: "⌘ F")
     private let commonTitle = NSTextField(labelWithString: "常用")
     private let appsTitle = NSTextField(labelWithString: "应用")
@@ -24,7 +24,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
     private var sections = LaunchLibrary.Sections(favorites: [], apps: [])
     private var results: [Entry] = []
     private var visibleEntries: [Entry] = []
-    private var columns = 6
+    private var columns = LaunchLibrary.maxFavorites
     private var rows = 4
     private let cell = CGSize(width: 92, height: 88)
     private var page = 0
@@ -40,6 +40,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
     private var gesture = PageGesture()
     private var contextOpen = false
     private var dragging: Entry?
+    private var dragPoint: CGPoint = .zero
     private var edgeTimer: Timer?
     private var edgeDirection = 0
     private weak var host: TaskbarPanel?
@@ -111,25 +112,28 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
     }
 
     func toggle(from panel: TaskbarPanel, button: NSView, entries: [Launcher.Entry]) {
-        if isVisible { dismiss(); return }
+        if isVisible { let same = host === panel; dismiss(); if same { return } }
         let area = panel.display.visible
         host = panel
-        panel.showingLauncher = true
-        columns = max(1, min(6, Int((area.width - 60) / cell.width)))
+        panel.setLauncher(self, visible: true)
+        columns = max(1, min(LaunchLibrary.maxFavorites, Int((area.width - 60) / cell.width)))
         rows = max(1, min(4, Int((area.maxY - panel.frame.maxY - 180) / cell.height)))
         let width = CGFloat(columns) * cell.width + 36
         let height = CGFloat(rows) * cell.height + 158
         let anchor = panel.convertToScreen(button.convert(button.bounds, to: nil))
         let x = min(max(area.minX + 12, floor(anchor.midX - width / 2)), area.maxX - width - 12)
-        let rect = CGRect(x: x, y: panel.frame.maxY + 10, width: width, height: height)
+        let y = min(area.maxY - height, panel.frame.maxY + 10)
+        let rect = CGRect(x: x, y: y, width: width, height: height)
         setFrame(rect, display: false)
         surface.frame = CGRect(origin: .zero, size: rect.size)
-        let fieldWidth = min(max(60, width - 96), 314)
-        let box = CGRect(x: floor((width - fieldWidth) / 2), y: 16, width: fieldWidth, height: 34)
-        surface.searchBox = box
+        let optionsX = width - 51
+        let maxFieldRight = optionsX - 8
+        let fieldWidth = min(max(1, min(max(60, width - 96), maxFieldRight - 16)), 314)
+        let fieldX = min(floor((width - fieldWidth) / 2), max(16, maxFieldRight - fieldWidth))
+        let box = CGRect(x: fieldX, y: 16, width: fieldWidth, height: 34)
         field.frame = box
         hint.frame = CGRect(x: box.maxX - 37, y: box.minY + 9, width: 34, height: 16)
-        options.frame = CGRect(x: width - 51, y: 16, width: 32, height: 34)
+        options.frame = CGRect(x: optionsX, y: 16, width: 32, height: 34)
         commonTitle.frame = CGRect(x: 26, y: 55, width: 110, height: 18)
         shelf.frame = CGRect(x: 18, y: 77, width: width - 36, height: cell.height)
         emptyShelf.frame = CGRect(x: 18, y: shelf.frame.midY - 10, width: width - 36, height: 20)
@@ -151,7 +155,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: nil)
         clearDrop()
         dragging = nil
-        host?.showingLauncher = false
+        host?.setLauncher(self, visible: false)
         host = nil
         if isVisible { orderOut(nil) }
     }
@@ -160,8 +164,10 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         super.resignKey()
         if !contextOpen && isVisible {
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isKeyWindow, !self.contextOpen, self.dragging == nil else { return }
-                self.dismiss()
+                MainActor.assumeIsolated {
+                    guard let self, !self.isKeyWindow, !self.contextOpen, self.dragging == nil else { return }
+                    self.dismiss()
+                }
             }
         }
     }
@@ -177,8 +183,10 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
     // Wait until text storage finishes editing, then read without changing it.
     @objc private func compositionChanged(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isVisible, self.displayedQuery != self.field.stringValue else { return }
-            self.filter()
+            MainActor.assumeIsolated {
+                guard let self, self.isVisible, self.displayedQuery != self.field.stringValue else { return }
+                self.filter()
+            }
         }
     }
 
@@ -190,7 +198,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         shelf.isHidden = !showsShelf
         commonTitle.isHidden = !showsShelf
         emptyShelf.isHidden = !showsShelf || shelfCount > 0
-        hint.isHidden = !field.stringValue.isEmpty || surface.searchBox.width < 180
+        hint.isHidden = !field.stringValue.isEmpty || field.frame.width < 180
         surface.divider = showsShelf ? 174 : nil
         let singleRow = searching && results.count <= columns
         let width = surface.bounds.width
@@ -278,29 +286,36 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
                 buttons.append(tile)
             }
             for (index, tile) in buttons.enumerated() {
-                tile.isHidden = index >= entries.count
-                guard !tile.isHidden else { continue }
+                let hidden = index >= entries.count
+                if tile.isHidden != hidden { tile.isHidden = hidden }
+                guard !hidden else { continue }
                 let entry = entries[index]
-                tile.title = entry.name
-                tile.image = launcher.icon(entry.url)
-                tile.toolTip = entry.name
-                tile.entry = entry
+                let targetFrame = CGRect(x: CGFloat(index % columns) * cell.width, y: CGFloat(index / columns) * cell.height,
+                                         width: cell.width, height: cell.height)
+                if tile.entry != entry {
+                    tile.title = entry.name
+                    tile.image = launcher.icon(entry.url)
+                    tile.toolTip = entry.name
+                    tile.entry = entry
+                    tile.hovered = false
+                    tile.setAccessibilityLabel(entry.name)
+                    tile.setAccessibilityIdentifier((parent === shelf ? "favorite:" : "app:") + entry.url.lastPathComponent)
+                    tile.launch = { [weak self] in self?.launch(entry) }
+                    tile.context = { [weak self] in self?.menu(entry, at: $0) }
+                    tile.beginDrag = { [weak self, weak tile] in self?.dragging = entry; tile?.dim = true }
+                    tile.endDrag = { [weak self] operation in
+                        guard let self else { return }
+                        self.dragging = nil
+                        self.clearDrop()
+                        if operation.contains(.copy) { self.dismiss() }
+                        else { self.drawPage(); if self.isVisible { self.makeKey() } }
+                    }
+                } else if tile.frame != targetFrame {
+                    tile.hovered = false
+                }
+                if tile.frame != targetFrame { tile.frame = targetFrame }
                 tile.selected = index + offset == selected
                 tile.dim = entry == dragging
-                tile.setAccessibilityLabel(entry.name)
-                tile.setAccessibilityIdentifier((parent === shelf ? "favorite:" : "app:") + entry.url.lastPathComponent)
-                tile.frame = CGRect(x: CGFloat(index % columns) * cell.width, y: CGFloat(index / columns) * cell.height,
-                                    width: cell.width, height: cell.height)
-                tile.launch = { [weak self] in self?.launch(entry) }
-                tile.context = { [weak self] in self?.menu(entry, at: $0) }
-                tile.beginDrag = { [weak self, weak tile] in self?.dragging = entry; tile?.dim = true }
-                tile.endDrag = { [weak self] operation in
-                    guard let self else { return }
-                    self.dragging = nil
-                    self.clearDrop()
-                    if operation.contains(.copy) { self.dismiss() }
-                    else { self.drawPage(); if self.isVisible { self.makeKey() } }
-                }
             }
         }
         fill(&favorites, parent: shelf, entries: Array(sections.favorites.prefix(shelfCount)), offset: 0)
@@ -343,8 +358,9 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         go(to: button === previousPage ? page-1 : button === nextPage ? page+1 : button.tag)
     }
 
-    private func go(to number: Int, selecting index: Int? = nil) {
-        guard number >= 0, number < pages, number != page else { return }
+    @discardableResult
+    private func go(to number: Int, selecting index: Int? = nil) -> Bool {
+        guard number >= 0, number < pages, number != page else { return false }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && dragging == nil {
             let transition = CATransition()
             transition.type = .push
@@ -357,6 +373,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         if !searching { browsingPage = page }
         selected = index
         drawPage()
+        return true
     }
 
     private func clearDrop() {
@@ -368,6 +385,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
 
     private func drop(at point: CGPoint, commit: Bool) -> Bool {
         guard let dragging, !searching, point.y >= 52 else { clearDrop(); return false }
+        dragPoint = point
         let toFavorites = showsShelf && point.y < 175
         let target = toFavorites ? shelf : grid
         let local = target.convert(point, from: surface)
@@ -377,9 +395,15 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
             edgeDirection = edge
             if edge != 0 {
                 let timer = Timer(timeInterval: 0.55, repeats: true) { [weak self] _ in
-                    guard let self, self.dragging != nil else { return }
-                    self.go(to: self.page + edge)
-                    _ = self.drop(at: point, commit: false)
+                    MainActor.assumeIsolated {
+                        guard let self, self.dragging != nil else { self?.clearDrop(); return }
+                        if !self.go(to: self.page + edge) {
+                            self.edgeTimer?.invalidate()
+                            self.edgeTimer = nil
+                            return
+                        }
+                        _ = self.drop(at: self.dragPoint, commit: false)
+                    }
                 }
                 RunLoop.main.add(timer, forMode: .common)
                 edgeTimer = timer
@@ -415,10 +439,20 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         if event.type == .scrollWheel { scrollWheel(with: event); return }
         if event.type == .keyDown, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
             if event.keyCode == 53 { cancelOperation(nil); return }
-            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "f" {
-                makeFirstResponder(field)
-                field.selectText(nil)
-                return
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command {
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                case "f":
+                    makeFirstResponder(field)
+                    field.selectText(nil)
+                    return
+                case "z":
+                    if let editor = field.currentEditor() as? NSTextView {
+                        editor.undoManager?.undo()
+                        return
+                    }
+                default: break
+                }
             }
             if event.keyCode == 116 || event.keyCode == 121 {
                 go(to: page + (event.keyCode == 116 ? -1 : 1))

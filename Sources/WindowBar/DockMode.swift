@@ -42,12 +42,19 @@ enum DockError: LocalizedError {
     case unexpected
     case reload
     case backup
+    case corruptBackup
+    case validBackup
+    case rollbackFailed(Error, Error)
 
     var errorDescription: String? {
         switch self {
         case .unexpected: return "无法确认程序坞设置，请检查「系统设置 → 桌面与程序坞」。"
         case .reload: return "系统未能重新载入程序坞。请稍后重试。"
         case .backup: return "无法保存程序坞原设置，已停止修改。"
+        case .corruptBackup: return "无法读取程序坞原设置备份。已保留备份，未更改程序坞。请在「系统设置 → 桌面与程序坞」中检查。"
+        case .validBackup: return "已有可用的程序坞备份。请直接恢复备份，保留原有的自定义延迟。"
+        case let .rollbackFailed(primary, rollback):
+            return "修改程序坞失败，且自动恢复也未成功（\(primary.localizedDescription)；\(rollback.localizedDescription)）。请在「系统设置 → 桌面与程序坞」中手动检查。"
         }
     }
 }
@@ -63,11 +70,23 @@ struct DockPreferences {
         self.reload = reload
     }
 
+    static func reloadDock(attempts: Int = 5, interval: TimeInterval = 0.1) throws {
+        for attempt in 0..<attempts {
+            if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+                .first(where: { $0.bundleURL?.path == "/System/Library/CoreServices/Dock.app" }),
+               !dock.isTerminated, dock.processIdentifier > 1,
+               Darwin.kill(dock.processIdentifier, SIGTERM) == 0 {
+                return
+            }
+            if attempt + 1 < attempts, interval > 0 {
+                Thread.sleep(forTimeInterval: interval)
+            }
+        }
+        throw DockError.reload
+    }
+
     static let system = DockPreferences(domain: "com.apple.dock") {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
-            .first(where: { $0.bundleURL?.path == "/System/Library/CoreServices/Dock.app" }),
-              !dock.isTerminated, dock.processIdentifier > 1,
-              Darwin.kill(dock.processIdentifier, SIGTERM) == 0 else { throw DockError.reload }
+        try reloadDock()
     }
 
     func read() throws -> DockState {
@@ -124,7 +143,12 @@ final class DockMode {
         self.apply = apply
     }
 
-    var enabled: Bool { defaults.data(forKey: key) != nil }
+    var enabled: Bool { defaults.object(forKey: key) != nil }
+
+    private func decodeBackup(_ value: Any) -> DockState? {
+        guard let data = value as? Data else { return nil }
+        return try? JSONDecoder().decode(DockState.self, from: data)
+    }
 
     func enable() throws {
         guard !enabled else { return }
@@ -138,16 +162,38 @@ final class DockMode {
         do {
             try apply(before, before.replacement)
         } catch {
-            try? restore()
+            do {
+                try restore()
+            } catch let rollbackError {
+                throw DockError.rollbackFailed(error, rollbackError)
+            }
             throw error
         }
     }
 
     func restore() throws {
-        guard let data = defaults.data(forKey: key) else { return }
-        let before = try JSONDecoder().decode(DockState.self, from: data)
+        guard let value = defaults.object(forKey: key) else { return }
+        guard let before = decodeBackup(value) else { throw DockError.corruptBackup }
         let current = try read()
         try apply(current, before.restoring(over: current))
         defaults.removeObject(forKey: key)
+    }
+
+    /// Explicit emergency recovery only. Without a readable backup we cannot
+    /// infer the previous edge, auto-hide setting or custom delays.
+    func resetSuppressedDelays() throws {
+        let value = defaults.object(forKey: key)
+        if let value, decodeBackup(value) != nil { throw DockError.validBackup }
+        let current = try read()
+        var next = current
+        if next.delays?.hover == DockState.Delays.suppressed { next.delays?.hover = nil }
+        if next.delays?.push == DockState.Delays.suppressed { next.delays?.push = nil }
+        try apply(current, next)
+        if let value {
+            let archive = key + ".unreadable." + UUID().uuidString
+            defaults.set(value, forKey: archive)
+            guard defaults.synchronize(), defaults.object(forKey: archive) != nil else { throw DockError.backup }
+            defaults.removeObject(forKey: key)
+        }
     }
 }

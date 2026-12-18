@@ -79,18 +79,28 @@ final class SnapBar: SplitOverlay {
     }
 }
 
+private final class PreviewPlate: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+        layer?.borderWidth = 2
+        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+    }
+}
+
 final class SnapPreview: SplitOverlay {
     init() {
         super.init(title: "分屏预览")
         ignoresMouseEvents = true
         level = .init(rawValue: NSWindow.Level.floating.rawValue + 2)
-        let plate = NSView()
-        plate.wantsLayer = true
-        plate.layer?.cornerRadius = 14
-        plate.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
-        plate.layer?.borderWidth = 2
-        plate.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+        let plate = PreviewPlate()
+        Glass.clip(plate, radius: 14)
         contentView = plate
+    }
+
+    override func show(_ rect: CGRect) {
+        contentView?.needsDisplay = true
+        super.show(rect)
     }
 }
 
@@ -225,7 +235,7 @@ final class SplitPicker: SplitOverlay {
         let frame = rect.insetBy(dx: 9, dy: 8)
         setFrame(frame, display: false)
         surface.frame = CGRect(origin: .zero, size: frame.size)
-        let width = min(402, frame.width - 24)
+        let width = max(1, min(402, frame.width - 24))
         let x = floor((frame.width - width) / 2)
         let count = max(1, Int((frame.height - 104) / 64))
         let height = CGFloat(min(choices.count, count)) * 64
@@ -295,7 +305,7 @@ final class SplitPicker: SplitOverlay {
 /// Draw the symbol and title as a single centered run. A borderless
 /// NSButton otherwise puts the image flush against the capsule's edge.
 private final class JoinControl: NSButton {
-    private var hovered = false { didSet { needsDisplay = true } }
+    var hovered = false { didSet { needsDisplay = true } }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
@@ -361,8 +371,14 @@ final class SplitJoinButton: SplitOverlay {
         let slot = display.bar(width: bar.width)
         let width: CGFloat = extending ? 96 : 82
         let fits = slot.maxX + width + 18 <= display.visible.maxX
+        button.hovered = false
         show(CGRect(x: fits ? slot.maxX + 10 : floor(slot.midX - width / 2),
                     y: fits ? floor(slot.midY - 17) : slot.maxY + 8, width: width, height: 34))
+    }
+
+    override func orderOut(_ sender: Any?) {
+        button.hovered = false
+        super.orderOut(sender)
     }
 }
 
@@ -388,6 +404,16 @@ final class SplitHandle: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    func cancelDrag() {
+        guard offset != nil || active else { return }
+        offset = nil
+        active = false
+        needsDisplay = true
+    }
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelDrag()
+    }
     override func resetCursorRects() {
         let cursor: NSCursor = seam == .center ? .crosshair : (seam.vertical ? .resizeLeftRight : .resizeUpDown)
         addCursorRect(bounds, cursor: cursor)
@@ -507,7 +533,7 @@ final class SplitDivider: SplitOverlay {
         let area = display.flipped(grid.area)
         let pt = NSEvent.mouseLocation
         let x = min(area.maxX - 146, max(area.minX + 4, pt.x - 71))
-        let y = pt.y + 58 > area.maxY ? pt.y - 56 : pt.y + 26
+        let y = max(area.minY + 4, pt.y + 58 > area.maxY ? pt.y - 56 : pt.y + 26)
         value.show(CGRect(x: x, y: y, width: 142, height: 30))
         hide?.cancel()
         let later = DispatchWorkItem { [weak self] in self?.value.orderOut(nil) }
@@ -516,6 +542,7 @@ final class SplitDivider: SplitOverlay {
     }
     func dismiss() {
         hide?.cancel()
+        handle.cancelDrag()
         if value.isVisible { value.orderOut(nil) }
         if isVisible { orderOut(nil) }
     }

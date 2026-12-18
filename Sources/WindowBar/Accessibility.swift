@@ -32,6 +32,10 @@ struct WindowSnapshot: Equatable {
 enum AX {
     static let windowTimeout: Float = 0.12
 
+    static func setTimeout(_ element: AXUIElement, _ seconds: Float = windowTimeout) {
+        AXUIElementSetMessagingTimeout(element, seconds)
+    }
+
     static func app(_ pid: pid_t) -> AXUIElement {
         let element = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(element, 0.15)
@@ -64,6 +68,7 @@ enum AX {
         var p = CGPoint.zero
         var s = CGSize.zero
         guard decode(position, .cgPoint, into: &p), decode(size, .cgSize, into: &s),
+              p.x.isFinite, p.y.isFinite, s.width.isFinite, s.height.isFinite,
               s.width > 0, s.height > 0 else { return nil }
         return CGRect(origin: p, size: s)
     }
@@ -102,13 +107,25 @@ enum AX {
         }
     }
 
-    /// Read all fields in one message. A missing reply during an animation is not a closed window.
-    static func info(_ window: AXUIElement, readControls: Bool = false) -> WindowInfo? {
+    private enum InfoResult { case ok(WindowInfo), skip, transient }
+
+    private static func readInfo(_ window: AXUIElement, readControls: Bool) -> InfoResult {
         let attributes = readControls ? fieldsWithControls : fields
         var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(window, attributes as CFArray, [], &values) == .success,
-              let attrs = values as? [Any], attrs.count == attributes.count,
-              let role = attrs[0] as? String else { return nil }
+        let status = AXUIElementCopyMultipleAttributeValues(window, attributes as CFArray, [], &values)
+        if status == .invalidUIElement || status == .noValue || status == .attributeUnsupported {
+            return .skip
+        }
+        guard status == .success, let attrs = values as? [Any], attrs.count == attributes.count else {
+            return .transient
+        }
+        guard let role = attrs[0] as? String else {
+            var code: AXError = .success
+            if decode(attrs[0], .axError, into: &code), code == .cannotComplete {
+                return .transient
+            }
+            return .skip
+        }
         var controls = WindowControls()
         if readControls {
             // Unsupported attributes are returned as AXValue errors, not buttons.
@@ -118,18 +135,29 @@ enum AX {
             controls = WindowControls(main: (attrs[7] as? NSNumber)?.boolValue == true,
                                       close: button(8), minimize: button(9), zoom: button(10))
         }
-        return WindowInfo(role: role, subrole: attrs[1] as? String,
-                          title: (attrs[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                          frame: rect(attrs[3], attrs[4]), minimized: (attrs[5] as? NSNumber)?.boolValue,
-                          fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false, controls: controls)
+        return .ok(WindowInfo(role: role, subrole: attrs[1] as? String,
+                              title: (attrs[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                              frame: rect(attrs[3], attrs[4]), minimized: (attrs[5] as? NSNumber)?.boolValue,
+                              fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false, controls: controls))
+    }
+
+    /// Read all fields in one message. A missing reply during an animation is not a closed window.
+    static func info(_ window: AXUIElement, readControls: Bool = false) -> WindowInfo? {
+        if case let .ok(info) = readInfo(window, readControls: readControls) { return info }
+        return nil
     }
 
     static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = false) -> WindowSnapshot? {
         guard let elements = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         var windows: [TrackedWindow] = []
         for window in elements {
-            AXUIElementSetMessagingTimeout(window, windowTimeout)
-            guard let info = info(window, readControls: readControls) else { return nil }
+            setTimeout(window)
+            let info: WindowInfo
+            switch readInfo(window, readControls: readControls) {
+            case let .ok(value): info = value
+            case .skip: continue
+            case .transient: return nil
+            }
             guard info.isTask else { continue }
             windows.append(TrackedWindow(element: window, pid: pid, title: info.title, frame: info.frame,
                                          minimized: info.minimized ?? false, fullScreen: info.fullScreen,

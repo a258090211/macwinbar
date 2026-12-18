@@ -21,7 +21,7 @@ struct Display: Equatable {
     var name: String = ""
 
     func bar(width: CGFloat) -> CGRect {
-        let w = min(width, visible.width - 24)
+        let w = max(0, min(width, visible.width - 24))
         return CGRect(x: floor(visible.midX - w / 2), y: visible.minY + bottomGap, width: w, height: barHeight)
     }
 
@@ -70,7 +70,7 @@ struct Display: Equatable {
     }
 
     static func owner(of rect: CGRect?, among displays: [Display]) -> Int {
-        guard let rect else { return 0 }
+        guard let rect, !displays.isEmpty else { return 0 }
         var best = 0
         var largest: CGFloat = 0
         for (index, display) in displays.enumerated() {
@@ -112,14 +112,17 @@ struct StripLayout: Equatable {
         gap = 2
         margin = compact ? 6 : 7
         clockWidth = compact || screenWidth < 620 ? 0 : 54
-        permissionWidth = permission ? (screenWidth < 560 ? 38 : 118) : 0
-        let maxWidth = floor(min(screenWidth - 24, screenWidth * (compact ? 0.80 : 0.89)))
+        let maxWidth = max(0, floor(min(screenWidth - 24, screenWidth * (compact ? 0.80 : 0.89))))
         drawerWidth = drawer && screenWidth >= 460 ? button + gap : 0
         let trailing = button + margin + clockWidth + drawerWidth
-        let leading = margin + button + (permission ? permissionWidth + gap : 0)
+        let rawPermission: CGFloat = permission ? (screenWidth < 560 ? 38 : 118) : 0
+        let rawDividers: CGFloat = count == 0 ? 0 : 13
+        let reserve = margin + button + trailing + rawDividers * 2 + (count > 0 ? Self.more : 0)
+        permissionWidth = permission ? max(0, min(rawPermission, maxWidth - reserve - gap)) : 0
+        let leading = margin + button + (permissionWidth > 0 ? permissionWidth + gap : 0)
         let desired = compact ? Array(repeating: button, count: count) : preferredWidths
         let minima = desired.map { min($0, 100) }
-        let dividers: CGFloat = count == 0 ? 0 : 13
+        let dividers: CGFloat = count == 0 ? 0 : max(0, min(rawDividers, floor((maxWidth - leading - trailing) / 2)))
         taskStart = leading + dividers
         let available = max(0, maxWidth - taskStart - trailing - dividers)
         let total = minima.reduce(0, +) + CGFloat(max(0, count - 1)) * gap
@@ -138,7 +141,7 @@ struct StripLayout: Equatable {
         // Keep short labels and icons at their natural width. Share space only
         // among labels that still exceed the available per-item budget.
         let shown = desired.prefix(fit)
-        var remaining = available - more - CGFloat(max(0, fit - 1)) * gap
+        var remaining = max(0, available - more - CGFloat(max(0, fit - 1)) * gap)
         var cap = CGFloat.greatestFiniteMagnitude
         if shown.reduce(0, +) > remaining {
             for (index, width) in shown.sorted().enumerated() {
@@ -149,8 +152,9 @@ struct StripLayout: Equatable {
         }
         widths = shown.map { min($0, cap) }
         let used = more + widths.reduce(0, +) + CGFloat(max(0, fit - 1)) * gap
-        trailingStart = taskStart + used + (count == 0 ? 8 : dividers)
-        width = trailingStart + trailing
+        let emptyGap = min(8, max(0, maxWidth - taskStart - trailing))
+        trailingStart = taskStart + used + (count == 0 ? emptyGap : dividers)
+        width = min(maxWidth, trailingStart + trailing)
     }
 }
 

@@ -31,6 +31,7 @@ private final class Fixture: NSObject, NSApplicationDelegate {
 private struct Failed: Error { let message: String }
 
 @main
+@MainActor
 struct Smoke {
     static func main() {
         if CommandLine.arguments.contains("--fixture") {

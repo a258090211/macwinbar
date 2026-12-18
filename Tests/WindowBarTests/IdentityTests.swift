@@ -111,6 +111,26 @@ final class IdentityTests: XCTestCase {
         XCTAssertEqual(order.slots, folder)
     }
 
+    func testResidentAppCanReopenWhileMissingWindowStillHasServerNumber() throws {
+        for hidden in [true, false] {
+            ledger = WindowIdentity(reopenPID: 91010)
+            let original = try XCTUnwrap(update([window(one, 51, minimized: !hidden)]).first)
+            for time in [1.0, 8, 300] {
+                let gap = update([], at: time, offScreen: [51], hidden: hidden)
+                XCTAssertEqual(gap.map(\.id), [original.id])
+                let entry = try XCTUnwrap(gap.first)
+                XCTAssertTrue(entry.reopenApplication && !entry.available)
+                XCTAssertEqual(entry.frame, original.frame)
+                XCTAssertNil(entry.number)
+                XCTAssertTrue(ledger.handles.isEmpty && !ledger.needsConfirmation)
+            }
+            let back = update([window(two, 66)], at: 301)
+            XCTAssertEqual(back.map(\.id), [original.id])
+            XCTAssertTrue(back[0].available && !back[0].reopenApplication)
+            XCTAssertEqual(back[0].element, two)
+        }
+    }
+
     func testOnlyOneResidentEntryAndNoDuplicateAlongsideRealWindows() {
         ledger = WindowIdentity(reopenPID: 91010)
         let initial = update([])

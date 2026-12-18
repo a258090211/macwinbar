@@ -1,5 +1,9 @@
 import AppKit
 
+guard CommandLine.arguments.count > 1 else {
+    fputs("Usage: swift Support/Icon.swift <output-iconset-dir>\n", stderr)
+    exit(1)
+}
 let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 for side in [16, 32, 128, 256, 512] {

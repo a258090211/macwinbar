@@ -29,59 +29,80 @@ private final class GroupControl: NSButton {
     @objc private func trigger() { run() }
 }
 
-/// A transient, local edit receipt. Only the membership snapshot can be undone.
+/// Drag hints pass clicks through. Only a completed edit offers Undo.
 final class GroupNotice: NSPanel {
+    private let surface = GlassSurface(radius: 22)
+    private let symbol = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private var undoEdit: (() -> Void)?
+    private lazy var undo = GroupControl("撤销") { [weak self] in
+        let action = self?.undoEdit
+        self?.dismiss()
+        action?()
+    }
     private var timeout: DispatchWorkItem?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     init() {
-        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 220, height: 44),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "窗口组操作"
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
         animationBehavior = .none
-        level = .floating
-        collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace]
+        level = .init(rawValue: NSWindow.Level.floating.rawValue + 1)
+        collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace, .fullScreenNone]
+        surface.frame = CGRect(origin: .zero, size: frame.size)
+        contentView = Glass.wrap(surface, radius: 22)
+        symbol.frame = CGRect(x: 14, y: 11, width: 22, height: 22)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        undo.bezelStyle = .push
+        undo.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
+        undo.imagePosition = .imageLeading
+        undo.imageHugsTitle = true
+        undo.toolTip = "撤销上一次窗口组编辑"
+        for view in [symbol, label, undo] as [NSView] { surface.addSubview(view) }
     }
 
-    func present(_ text: String, on host: TaskbarPanel, undo: (() -> Void)? = nil, preview: Bool = false) {
-        dismiss()
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.sizeToFit()
-        label.lineBreakMode = .byTruncatingTail
-        let width = min(host.display.visible.width - 20, min(430, ceil(label.frame.width) + 30 + (undo == nil ? 0 : 58)))
-        let surface = NSView(frame: CGRect(x: 0, y: 0, width: width, height: 38))
-        label.frame = CGRect(x: 15, y: 10, width: width - (undo == nil ? 30 : 82), height: 18)
-        surface.addSubview(label)
-        if let undo {
-            let action = GroupControl("撤销", frame: CGRect(x: width - 61, y: 6, width: 52, height: 26), run: undo)
-            action.contentTintColor = .controlAccentColor
-            surface.addSubview(action)
-        }
-        ignoresMouseEvents = undo == nil
-        setFrame(CGRect(x: floor(host.frame.midX - width / 2), y: host.frame.maxY + 12,
-                        width: width, height: 38), display: false)
-        contentView = Glass.wrap(surface, radius: 14)
+    func present(_ text: String, on host: TaskbarPanel, undo action: (() -> Void)? = nil, preview: Bool = false) {
+        timeout?.cancel()
+        undoEdit = action
+        undo.isHidden = action == nil
+        ignoresMouseEvents = action == nil
+        let icon = preview ? "square.on.square" : action == nil ? "info.circle.fill" : "checkmark.circle.fill"
+        symbol.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
+        symbol.contentTintColor = preview ? .controlAccentColor : action == nil ? .secondaryLabelColor : .systemGreen
+        label.stringValue = preview ? "松手" + text : text
+        label.toolTip = label.stringValue
+        let trailing: CGFloat = action == nil ? 18 : 91
+        let area = host.display.visible
+        let textWidth = ceil(label.attributedStringValue.size().width) + 10
+        let width = min(area.width - 20, 480, 44 + textWidth + trailing)
+        let x = min(area.maxX - width - 10, max(area.minX + 10, floor(host.frame.midX - width / 2)))
+        setFrame(CGRect(x: x, y: host.frame.maxY + 10, width: width, height: 44), display: false)
+        label.frame = CGRect(x: 44, y: 12, width: max(1, width - 44 - trailing), height: 20)
+        undo.frame = CGRect(x: width - 81, y: 6, width: 74, height: 32)
+        invalidateShadow()
         orderFrontRegardless()
         guard !preview else { return }
-        let task = DispatchWorkItem { [weak self] in self?.dismiss() }
+        let task = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
         timeout = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + (undo == nil ? 2.6 : 5), execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (action == nil ? 2.6 : 5), execute: task)
     }
 
     func dismiss() {
         timeout?.cancel()
         timeout = nil
+        undoEdit = nil
         if isVisible { orderOut(nil) }
     }
-}
-
-private final class MemberGrid: NSView {
-    override var isFlipped: Bool { true }
 }
 
 /// Point sizes are shared by the hit tests, insertion indicators and keyboard navigation.
@@ -261,10 +282,8 @@ final class GroupDragPreview: NSPanel {
         collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace, .fullScreenNone]
         card.preview = source.preview
         card.setAccessibilityElement(false)
-        card.wantsLayer = true
+        Glass.clip(card, radius: 12)
         card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        card.layer?.cornerRadius = 12
-        card.layer?.masksToBounds = true
         contentView = card
     }
 
@@ -287,8 +306,8 @@ final class GroupPanel: NSPanel {
         case show(UUID), extract(UUID), reorder(UUID, UUID, Bool), drop(UUID, UUID, DropAction)
     }
 
-    private let surface = NSView()
-    private let grid = MemberGrid()
+    private let surface = GlassSurface(radius: 19)
+    private let grid = FlippedView()
     private let scroll = NSScrollView()
     private let caption = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
@@ -310,6 +329,7 @@ final class GroupPanel: NSPanel {
     private var dragPoint = CGPoint.zero
     private weak var draggingCard: GroupCard?
     private var dragPreview: GroupDragPreview?
+    private var cursorPushed = false
     private var canPreview = false
     private var thumbnailTask: Task<Void, Never>?
     private var visibleSources = Set<ThumbnailSource>()
@@ -344,6 +364,9 @@ final class GroupPanel: NSPanel {
             button.isBordered = false
             button.contentTintColor = .controlAccentColor
         }
+        undo.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
+        undo.imagePosition = .imageLeading
+        undo.imageHugsTitle = true
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -355,6 +378,17 @@ final class GroupPanel: NSPanel {
         for view in [caption, status, scroll, enable, undo] { surface.addSubview(view) }
         surface.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
                                               owner: self, userInfo: nil))
+    }
+
+    deinit {
+        if let outside { NSEvent.removeMonitor(outside) }
+        escapeMonitor?.invalidate()
+        scrollTimer?.invalidate()
+        dwellTimer?.invalidate()
+        dismissTimer?.invalidate()
+        expiry?.invalidate()
+        thumbnailTask?.cancel()
+        if cursorPushed { NSCursor.pop() }
     }
 
     func present(on panel: TaskbarPanel, id: UUID, entries: [GroupEntry], hover: Bool) {
@@ -379,6 +413,10 @@ final class GroupPanel: NSPanel {
 
     private func requestAccess() {
         dismiss()
+        Self.requestThumbnailAccess()
+    }
+
+    static func requestThumbnailAccess() {
         if CGPreflightScreenCaptureAccess() { return }
         if !UserDefaults.standard.bool(forKey: "requestedGroupPreviewAccess") {
             UserDefaults.standard.set(true, forKey: "requestedGroupPreviewAccess")
@@ -408,10 +446,10 @@ final class GroupPanel: NSPanel {
         caption.frame = CGRect(x: 16, y: height - 32, width: 46, height: 20)
         caption.stringValue = "窗口组"
         enable.frame = CGRect(x: width - 105, y: height - 35, width: 94, height: 28)
-        undo.frame = CGRect(x: width - 68, y: height - 35, width: 56, height: 28)
+        undo.frame = CGRect(x: width - 79, y: height - 35, width: 68, height: 28)
         scroll.frame = CGRect(x: 10, y: 10, width: layout.width, height: layout.viewport)
         grid.frame = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
-        var previous = Dictionary(uniqueKeysWithValues: cards.map { ($0.entry.id, $0) })
+        var previous = Dictionary(cards.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
         cards = entries.enumerated().map { i, entry in
             let old = previous.removeValue(forKey: entry.id)
             let frame = layout.frame(at: i)
@@ -459,13 +497,21 @@ final class GroupPanel: NSPanel {
         guard !pending.isEmpty else { return }
         thumbnailTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 65_000_000)
-            guard !Task.isCancelled, self?.isVisible == true else { return }
+            guard !Task.isCancelled, let self else { return }
+            guard self.isVisible else {
+                self.visibleSources.subtract(pending)
+                return
+            }
+            var loaded = Set<ThumbnailSource>()
             await GroupThumbnails.load(pending) { [weak self] source, image in
                 guard !Task.isCancelled, let self, self.isVisible, self.visibleSources.contains(source),
                       let card = self.cards.first(where: { $0.entry.thumbnail == source }) else { return }
+                loaded.insert(source)
                 card.preview = NSImage(cgImage: image, size: .zero)
                 if self.draggingCard === card { self.dragPreview?.card.preview = card.preview }
             }
+            guard !Task.isCancelled else { return }
+            self.visibleSources.subtract(Set(pending).subtracting(loaded))
         }
     }
 
@@ -475,7 +521,7 @@ final class GroupPanel: NSPanel {
         undo.isHidden = !showReceipt
         let end = !enable.isHidden ? enable.frame.minX : !undo.isHidden ? undo.frame.minX : surface.bounds.width - 14
         status.frame = CGRect(x: 64, y: surface.bounds.height - 32, width: max(1, end - 67), height: 19)
-        status.textColor = dragHint == nil ? .secondaryLabelColor : .controlAccentColor
+        status.textColor = dragHint != nil ? .controlAccentColor : showReceipt ? .labelColor : .secondaryLabelColor
         status.stringValue = dragHint ?? receipt?.message ?? "\(cards.count) 扇"
     }
 
@@ -486,7 +532,7 @@ final class GroupPanel: NSPanel {
         receipt = (message, undo)
         expiry?.invalidate()
         expiry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            self?.clearReceipt()
+            MainActor.assumeIsolated { self?.clearReceipt() }
         }
         updateHeader()
     }
@@ -509,15 +555,27 @@ final class GroupPanel: NSPanel {
         guard hoverOnly, !isDragging, !incoming else { return }
         keepOpen()
         dismissTimer = Timer.scheduledTimer(withTimeInterval: 0.36, repeats: false) { [weak self] _ in
-            guard let self, self.hoverOnly, !self.isDragging, !self.incoming, self.host?.strip.isDragging == false,
-                  !self.frame.contains(NSEvent.mouseLocation), self.host?.strip.button(for: self.anchor)?.hovering != true
-            else { return }
-            self.dismiss()
+            MainActor.assumeIsolated {
+                guard let self, self.hoverOnly, !self.isDragging, !self.incoming, self.host?.strip.isDragging == false,
+                      !self.frame.contains(NSEvent.mouseLocation), self.host?.strip.button(for: self.anchor)?.hovering != true
+                else { return }
+                self.dismiss()
+            }
         }
     }
 
     private func updateSelection() {
         for card in cards { card.selected = current == card.entry.id }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isKeyWindow, !self.isDragging, !self.incoming else { return }
+                self.dismiss()
+            }
+        }
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -527,19 +585,20 @@ final class GroupPanel: NSPanel {
         if event.type == .keyDown {
             if event.keyCode == 53 { cancelOperation(nil); return }
             if isDragging || incoming { return }
-            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z", receipt != nil {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "z", receipt != nil {
                 performUndo()
                 return
             }
             if !cards.isEmpty {
-                let i = cards.firstIndex { $0.entry.id == current } ?? 0
+                let selected = cards.firstIndex { $0.entry.id == current } ?? 0
                 let next: Int
                 switch event.keyCode {
-                case 36, 76, 49: cards[i].choose(); return
-                case 123: next = (i - 1 + cards.count) % cards.count
-                case 124: next = (i + 1) % cards.count
-                case 125: next = min(i + columns, cards.count - 1)
-                case 126: next = max(i - columns, 0)
+                case 36, 76, 49: cards[selected].choose(); return
+                case 123: next = (selected - 1 + cards.count) % cards.count
+                case 124: next = (selected + 1) % cards.count
+                case 125: next = min(selected + columns, cards.count - 1)
+                case 126: next = max(selected - columns, 0)
                 default: super.sendEvent(event); return
                 }
                 let card = cards[next]
@@ -553,10 +612,10 @@ final class GroupPanel: NSPanel {
     }
 
     func dismiss() {
-        keepOpen()
         if let outside { NSEvent.removeMonitor(outside); self.outside = nil }
-        if isDragging { clearDrag() }
         incoming = false
+        if isDragging { clearDrag() }
+        keepOpen()
         clearReceipt()
         host?.showingMembers = false
         host = nil
@@ -581,9 +640,10 @@ final class GroupPanel: NSPanel {
     }
 
     func endIncomingDrag() {
+        guard incoming else { return }
         incoming = false
         updateHeader()
-        if !frame.contains(NSEvent.mouseLocation) { leave() }
+        if isVisible && !frame.contains(NSEvent.mouseLocation) { leave() }
     }
 
     func drag(_ card: GroupCard, at point: CGPoint) {
@@ -591,11 +651,13 @@ final class GroupPanel: NSPanel {
         if draggingCard == nil {
             keepOpen()
             draggingCard = card
-            if hoverOnly {
-                escapeMonitor = TaskbarView.watchEscape { [weak self] in self?.cancelOperation(nil) }
+            escapeMonitor = TaskbarView.watchEscape { [weak self] in
+                guard let self, self.isDragging else { return }
+                self.cancelOperation(nil)
             }
             card.alphaValue = 0.38
             dragPreview = GroupDragPreview(card, owner: self)
+            cursorPushed = true
             NSCursor.closedHand.push()
         }
         dragPoint = point
@@ -611,8 +673,10 @@ final class GroupPanel: NSPanel {
             dwell.update(center, at: now)
             if center != nil {
                 let timer = Timer(timeInterval: HoverDrop<UUID>.delay + 0.01, repeats: false) { [weak self] _ in
-                    guard let self, let card = self.draggingCard else { return }
-                    self.drag(card, at: self.dragPoint)
+                    MainActor.assumeIsolated {
+                        guard let self, let card = self.draggingCard else { return }
+                        self.drag(card, at: self.dragPoint)
+                    }
                 }
                 dwellTimer = timer
                 RunLoop.main.add(timer, forMode: .common)
@@ -640,7 +704,7 @@ final class GroupPanel: NSPanel {
                 hint = "松手调整成员顺序"
             }
         } else if host.frame.contains(screen) ? bar.blankTaskSpace(screen) :
-                    !frame.insetBy(dx: -16, dy: -16).contains(screen) && host.display.frame.contains(screen) {
+                    !frame.insetBy(dx: -16, dy: -16).contains(screen) && NSScreen.screens.contains(where: { $0.frame.contains(screen) }) {
             destination = .extract(key)
             hint = "松手移出此组"
         } else if !frame.contains(screen) {
@@ -664,11 +728,13 @@ final class GroupPanel: NSPanel {
         }
         guard scrollTimer == nil else { return }
         let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
-            guard let self, let card = self.draggingCard else { return }
-            let origin = self.scroll.contentView.bounds.minY
-            let up = self.surface.convert(self.dragPoint, from: nil).y > rect.midY
-            self.grid.scroll(CGPoint(x: 0, y: max(0, min(maxY, origin + (up ? -12 : 12)))))
-            self.drag(card, at: self.dragPoint)
+            MainActor.assumeIsolated {
+                guard let self, let card = self.draggingCard else { return }
+                let origin = self.scroll.contentView.bounds.minY
+                let up = self.surface.convert(self.dragPoint, from: nil).y > rect.midY
+                self.grid.scroll(CGPoint(x: 0, y: max(0, min(maxY, origin + (up ? -12 : 12)))))
+                self.drag(card, at: self.dragPoint)
+            }
         }
         scrollTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -693,7 +759,10 @@ final class GroupPanel: NSPanel {
         draggingCard = nil
         dragPreview?.orderOut(nil)
         dragPreview = nil
-        NSCursor.pop()
+        if cursorPushed {
+            cursorPushed = false
+            NSCursor.pop()
+        }
         for card in cards { card.insertion = nil }
         destination = nil
         host?.strip.markMemberDrop(nil, action: nil, image: nil)

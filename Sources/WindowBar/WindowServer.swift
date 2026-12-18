@@ -8,9 +8,9 @@ enum WindowServer {
     private typealias Serial = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
     private typealias Front = @convention(c) (UnsafePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> Int32
 
-    private static let process = dlopen(nil, RTLD_LAZY)
+    private static let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
     private static func symbol<T>(_ name: String, as: T.Type) -> T? {
-        guard let process, let address = dlsym(process, name) else { return nil }
+        guard let address = dlsym(rtldDefault, name) else { return nil }
         return unsafeBitCast(address, to: T.self)
     }
     private static let resolve = symbol("_AXUIElementGetWindow", as: Resolve.self)
@@ -54,6 +54,20 @@ enum WindowServer {
         }
         return result
     }
+
+    static func listByPID() -> [pid_t: [CGWindowID: Window]]? {
+        guard let rows = CGWindowListCopyWindowInfo(.excludeDesktopElements, 0) as? [[String: Any]] else { return nil }
+        var result = [pid_t: [CGWindowID: Window]]()
+        for row in rows {
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,
+                  let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: data) else { continue }
+            result[pid, default: [:]][id] = Window(frame: frame, onScreen: row[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        }
+        return result
+    }
 }
 
 extension WindowServer {
@@ -75,8 +89,9 @@ extension WindowServer {
     static func surfaces() -> [Surface]? {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                      kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let selfPID = getpid()
         return rows.compactMap { row in
-            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != selfPID,
                   let layer = row[kCGWindowLayer as String] as? Int, (0...25).contains(layer),
                   let number = row[kCGWindowNumber as String] as? CGWindowID,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
@@ -93,6 +108,7 @@ extension WindowServer {
     private typealias Connection = @convention(c) () -> Int32
     private typealias Desktops = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private typealias Membership = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private static let allSpacesMask: Int32 = 7
     private static let connection = symbol("CGSMainConnectionID", as: Connection.self)
     private static let desktops = symbol("CGSCopyManagedDisplaySpaces", as: Desktops.self)
     private static let membership = symbol("CGSCopySpacesForWindows", as: Membership.self)
@@ -100,7 +116,13 @@ extension WindowServer {
     struct CurrentSpaces {
         private let active: Set<UInt64>
         init() {
-            let rows = connection.flatMap { desktops?($0())?.takeRetainedValue() as? [[String: Any]] } ?? []
+            let rows: [[String: Any]]
+            if let cid = connection?(), cid != 0,
+               let list = desktops?(cid)?.takeRetainedValue() as? [[String: Any]] {
+                rows = list
+            } else {
+                rows = []
+            }
             active = Set(rows.compactMap { row in
                 let space = row["Current Space"] as? [String: Any]
                 return (space?["ManagedSpaceID"] as? NSNumber)?.uint64Value
@@ -108,8 +130,8 @@ extension WindowServer {
         }
 
         func contains(_ number: CGWindowID?) -> Bool? {
-            guard !active.isEmpty, let number, let connection,
-                  let spaces = membership?(connection(), 7, [number] as CFArray)?.takeRetainedValue() as? [NSNumber],
+            guard !active.isEmpty, let number, let cid = connection?(), cid != 0,
+                  let spaces = membership?(cid, allSpacesMask, [number] as CFArray)?.takeRetainedValue() as? [NSNumber],
                   !spaces.isEmpty else { return nil }
             return spaces.contains { active.contains($0.uint64Value) }
         }

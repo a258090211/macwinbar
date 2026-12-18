@@ -2,9 +2,29 @@
 
 // Core Animation may share these immutable objects between views. Edit copies and
 // replace them only when the current OS still exposes every input that we need.
+static BOOL isBooleanNumber(NSNumber *number) {
+    return CFGetTypeID((__bridge CFTypeRef)number) == CFBooleanGetTypeID();
+}
+
+static BOOL valuesMatch(id current, NSNumber *target) {
+    if (![current isKindOfClass:NSNumber.class]) return [current isEqual:target];
+    NSNumber *number = (NSNumber *)current;
+    if (isBooleanNumber(number) != isBooleanNumber(target)) return NO;
+    if (isBooleanNumber(number)) return number.boolValue == target.boolValue;
+    return fabs(number.doubleValue - target.doubleValue) < 1e-4;
+}
+
 static id adjusted(id original, NSDictionary<NSString *, NSNumber *> *settings) {
     if (![original respondsToSelector:@selector(copyWithZone:)]) return nil;
-    if ([[original dictionaryWithValuesForKeys:settings.allKeys] isEqual:settings]) return nil;
+    NSDictionary *existing = [original dictionaryWithValuesForKeys:settings.allKeys];
+    BOOL unchanged = YES;
+    for (NSString *key in settings) {
+        if (!valuesMatch(existing[key], settings[key])) {
+            unchanged = NO;
+            break;
+        }
+    }
+    if (unchanged) return nil;
     id result = [original copy];
     if (result == original) return nil;
     [result setValuesForKeysWithDictionary:settings];
@@ -44,7 +64,7 @@ NSUInteger WBAdjustMaterial(CALayer *root) {
     NSUInteger result = 0;
     @try { result = adjustLayer(root); }
     @catch (NSException *exception) { /* Unmodified system material is the fallback. */ }
-    for (CALayer *child in root.sublayers) result |= WBAdjustMaterial(child);
+    for (CALayer *child in [root.sublayers copy]) result |= WBAdjustMaterial(child);
     return result;
 }
 

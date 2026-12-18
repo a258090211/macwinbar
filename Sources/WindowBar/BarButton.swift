@@ -75,8 +75,10 @@ struct BarItem: Equatable {
         if case .pin = buttonID, case .pin = other.buttonID { return (buttonID, other.buttonID) }
         guard canGroup(with: other) else { return nil }
         if let pinned = anchor ?? other.anchor {
+            let pinnedPath = pinned.standardizedFileURL.path
             guard !isFolder, !other.isFolder,
-                  applications.first?.path == pinned.path, other.applications.first?.path == pinned.path
+                  applications.first?.standardizedFileURL.path == pinnedPath,
+                  other.applications.first?.standardizedFileURL.path == pinnedPath
             else { return nil }
         }
         return (id, other.id)
@@ -131,7 +133,10 @@ final class BarButton: NSButton {
             guard item != oldValue else { return }
             if oldValue.windowKeys != item.windowKeys { setAccessibilityIdentifier(item.windowKeys) }
             if oldValue.toolTip != item.toolTip || oldValue.isFolder != item.isFolder { toolTip = item.isFolder ? nil : item.toolTip }
-            if oldValue.isFolder != item.isFolder { updateGroupAction() }
+            if oldValue.isFolder != item.isFolder {
+                updateGroupAction()
+                updateTrackingAreas()
+            }
             if oldValue.label != item.label {
                 setAccessibilityLabel(item.label)
             }
@@ -139,7 +144,7 @@ final class BarButton: NSButton {
         }
     }
     var compact = false { didSet { if compact != oldValue { needsDisplay = true } } }
-    var preview: [NSImage] = [] { didSet { needsDisplay = true } }
+    var preview: [NSImage] = [] { didSet { if oldValue != preview { needsDisplay = true } } }
     var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
     private var tracking: NSTrackingArea?
     private var start: CGPoint?
@@ -188,8 +193,9 @@ final class BarButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
-                                  owner: self, userInfo: nil)
+        var options: NSTrackingArea.Options = [.activeAlways, .inVisibleRect, .mouseEnteredAndExited]
+        if item.isFolder { options.insert(.mouseMoved) }
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
         if let window { hovering = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
@@ -255,20 +261,35 @@ final class BarButton: NSButton {
         NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
     }
 
+    private static let leftParagraph: NSMutableParagraphStyle = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = .left
+        return paragraph
+    }()
+
+    private static let centerParagraph: NSMutableParagraphStyle = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = .center
+        return paragraph
+    }()
+
+    private static var baseSymbols: [String: NSImage] = [:]
+
     private func symbol(_ name: String, _ rect: NSRect, _ color: NSColor, _ size: CGFloat) {
+        let base = Self.baseSymbols[name] ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        if let base, Self.baseSymbols[name] == nil { Self.baseSymbols[name] = base }
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
             .applying(.init(paletteColors: [color]))
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config) else { return }
+        guard let image = base?.withSymbolConfiguration(config) else { return }
         let r = NSRect(x: (rect.midX - image.size.width / 2).rounded(),
                        y: (rect.midY - image.size.height / 2).rounded(), width: image.size.width, height: image.size.height)
         image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     private func text(_ title: String, _ rect: NSRect, _ font: NSFont, _ color: NSColor, centered: Bool = false) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        paragraph.alignment = centered ? .center : .left
+        let paragraph = centered ? Self.centerParagraph : Self.leftParagraph
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
         let label = title as NSString
         let height = ceil(label.size(withAttributes: attrs).height)
@@ -305,10 +326,11 @@ final class BarButton: NSButton {
             if left.size.width != right.size.width { return left.size.width < right.size.width }
             return left.pixelsWide < right.pixelsWide
         }
+        let fraction: CGFloat = item.minimized && !hovering ? 0.57 : 1
         let hints: [NSImageRep.HintKey: Any] = [.interpolation: NSImageInterpolation.high.rawValue]
         if let artwork, artwork.draw(in: rect, from: CGRect(origin: .zero, size: artwork.size), operation: .sourceOver,
-                                     fraction: 1, respectFlipped: true, hints: hints) { return }
-        icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: hints)
+                                     fraction: fraction, respectFlipped: true, hints: hints) { return }
+        icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: fraction, respectFlipped: true, hints: hints)
     }
 
     private func drawFolder(_ images: [NSImage], in rect: CGRect) {
@@ -393,8 +415,14 @@ final class BarButton: NSButton {
             } else if case let .initial(value) = item.caption, !compact {
                 let width: CGFloat = value.count > 1 ? 20 : 16
                 let plate = CGRect(x: bounds.maxX - width, y: isFlipped ? bounds.height - 22 : 6, width: width, height: 16)
-                fill(plate, 8, .white)
-                text(value, plate, .systemFont(ofSize: 10, weight: .medium), .black, centered: true)
+                let plateFill: NSColor = Glass.accessible ? .controlBackgroundColor : (dark ? NSColor(white: 0.18, alpha: 0.94) : .white)
+                let plateText: NSColor = Glass.accessible ? .labelColor : (dark ? .white : .black)
+                fill(plate, 8, plateFill)
+                if Glass.accessible || dark {
+                    (Glass.accessible ? NSColor.labelColor : NSColor.white.withAlphaComponent(0.28)).setStroke()
+                    NSBezierPath(roundedRect: plate.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5).stroke()
+                }
+                text(value, plate, .systemFont(ofSize: 10, weight: .medium), plateText, centered: true)
             }
         }
         if !merging && (item.active || iconOnly) {
@@ -419,13 +447,17 @@ final class BarButton: NSButton {
 
     private func drawBadge() {
         guard let badge = item.badge, preview.isEmpty, !(item.isFolder && hovering) else { return }
+        let font = NSFont.systemFont(ofSize: compact ? 9 : 10, weight: .bold)
         let height: CGFloat = compact || !item.iconOnly ? 13 : 15
-        let width = max(height, CGFloat(badge.count) * (compact ? 5.5 : 6) + 6)
+        let textWidth = ceil((badge as NSString).size(withAttributes: [.font: font]).width)
+        let width = max(height, textWidth + 6)
         let end = compact || item.iconOnly || item.isFolder ? bounds.maxX : min(41, bounds.maxX)
-        let rect = CGRect(x: end - width, y: isFlipped ? 0 : bounds.height - height, width: width, height: height)
-        fill(rect.insetBy(dx: -0.6, dy: -0.6), height/2, .white.withAlphaComponent(0.8))
-        fill(rect, height/2, NSColor(srgbRed: 0.91, green: 0.14, blue: 0.19, alpha: 1))
-        text(badge, rect, .systemFont(ofSize: compact ? 9 : 10, weight: .bold), .white, centered: true)
+        let outer = CGRect(x: max(0, end - width), y: isFlipped ? 0 : bounds.height - height,
+                           width: min(width, bounds.width), height: height)
+        fill(outer, height / 2, .white.withAlphaComponent(0.8))
+        let inner = outer.insetBy(dx: 0.6, dy: 0.6)
+        fill(inner, inner.height / 2, NSColor(srgbRed: 0.91, green: 0.14, blue: 0.19, alpha: 1))
+        text(badge, outer, font, .white, centered: true)
     }
 
     override func draw(_ dirtyRect: NSRect) {

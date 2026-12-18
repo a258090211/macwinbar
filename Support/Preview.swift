@@ -58,7 +58,7 @@ struct Preview {
         let pad = args.contains("launchpad")
         let tray = args.contains("drawer")
         let height: CGFloat = pad ? 616 : tray ? 352 : compact ? 94 : 116
-        let screen = NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first else { exit(2) }
         let target = CGRect(x: floor(screen.frame.midX - width/2), y: 168, width: width, height: height)
         guard screen.frame.contains(target) else { exit(2) }
         let window = NSWindow(contentRect: target, styleMask: .borderless, backing: .buffered, defer: false)
@@ -69,7 +69,10 @@ struct Preview {
         window.isOpaque = true
         window.ignoresMouseEvents = true
         window.appearance = NSAppearance(named: background.dark ? .darkAqua : .aqua)
-        let launcher = Launcher()
+        let suite = "local.windowbar.preview.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let launcher = Launcher(defaults: defaults)
         let ids = ["com.apple.finder", "com.apple.Safari", "com.apple.Terminal", "com.apple.Notes",
                    "com.apple.Preview", "com.apple.dt.Xcode", "com.apple.mail", "com.apple.iCal"]
         let urls = ids.map { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
@@ -121,9 +124,7 @@ struct Preview {
             let entries = demo + launcher.applications(running: []).filter { entry in
                 entry.url.path.hasPrefix("/System/Applications/") && !demo.contains { $0.url.path == entry.url.path }
             }
-            let library = UserDefaults.standard
-            library.set(demo.map { $0.url.path }, forKey: "launchpadFavorites")
-            defer { library.removeObject(forKey: "launchpadFavorites") }
+            defaults.set(demo.map { $0.url.path }, forKey: "launchpadFavorites")
             launchpad.appearance = window.appearance
             launchpad.toggle(from: floating, button: strip, entries: entries)
             if args.contains("search") {

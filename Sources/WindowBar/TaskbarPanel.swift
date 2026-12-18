@@ -30,7 +30,13 @@ class TaskbarPanel: NSPanel {
     private var hideTimer: Timer?
     private var collapsed = false
     var autoHide = false { didSet { updatePresence() } }
-    var showingLauncher = false { didSet { updatePresence() } }
+    private var launcherOwners = Set<ObjectIdentifier>()
+    var showingLauncher: Bool { !launcherOwners.isEmpty }
+    func setLauncher(_ owner: AnyObject, visible: Bool) {
+        let id = ObjectIdentifier(owner)
+        let changed = visible ? launcherOwners.insert(id).inserted : (launcherOwners.remove(id) != nil)
+        if changed { updatePresence() }
+    }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -92,10 +98,12 @@ class TaskbarPanel: NSPanel {
             if collapsed { collapsed = false; applyFrame() }
         } else {
             hideTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
-                guard let self, !self.frame.contains(NSEvent.mouseLocation), !self.strip.isDragging,
-                      !self.showingLauncher, !self.showingMembers else { return }
-                self.collapsed = true
-                self.applyFrame()
+                MainActor.assumeIsolated {
+                    guard let self, !self.frame.contains(NSEvent.mouseLocation), !self.strip.isDragging,
+                          !self.showingLauncher, !self.showingMembers else { return }
+                    self.collapsed = true
+                    self.applyFrame()
+                }
             }
         }
     }

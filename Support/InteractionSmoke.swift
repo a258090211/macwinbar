@@ -10,7 +10,7 @@ struct InteractionSmoke {
         RunLoop.current.run(until: Date(timeIntervalSinceNow: duration))
     }
 
-    static func main() {
+    static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let display = NSScreen.screens[0]
@@ -131,6 +131,7 @@ struct InteractionSmoke {
             ensure(popover.isVisible && !popover.isKeyWindow && panel.showingMembers, "hover must not take focus")
             ensure(popover.frame.minY > panel.frame.maxY, "popover covers bar")
             present()
+            try capturePanel(popover, named: "group-surface", radius: 19)
             let controls = descendants(popover.contentView!).compactMap { $0 as? NSButton }
             let cards = controls.compactMap { $0 as? GroupCard }
             ensure(cards.count == 3, "missing group cards")
@@ -213,6 +214,7 @@ struct InteractionSmoke {
             popover.leave()
             settle(0.42)
             ensure(popover.isVisible && popover.windowNumber == originalNumber, "panel closed during edit")
+            try capturePanel(popover, named: "group-resized", radius: 19)
             let buttons = descendants(popover.contentView!).compactMap { $0 as? NSButton }
             ensure(buttons.compactMap { $0 as? GroupCard }.map(\.entry.id) == Array(sample.suffix(2)), "stale cards")
             let undo = buttons.first { $0.title == "撤销" && !$0.isHidden }
@@ -224,6 +226,12 @@ struct InteractionSmoke {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
                 popover.sendEvent(event)
+            }
+            for code: UInt16 in [36, 76, 49] {
+                key(code)
+                if case .show(let id) = command { ensure(id == sample[0], "default member") }
+                else { ensure(false, "first key must activate the default member") }
+                command = nil
             }
             key(124); key(36)
             if case .show(let key) = command { ensure(key == sample[1], "keyboard selection") }
@@ -319,6 +327,7 @@ struct InteractionSmoke {
         settle(0.15)
         ensure(pad.isVisible && pad.isKeyWindow, "launcher should have key focus")
         func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
+        try capturePanel(pad, named: "launch-surface", radius: Glass.launchpadRadius)
         let fields = descendants(pad.contentView!)
         let search = fields.compactMap { $0 as? NSSearchField }.first!
         let next = fields.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "下一页" }!
@@ -399,6 +408,7 @@ struct InteractionSmoke {
         drawer.toggle(from: panel, at: tray, entries: [entry])
         settle(0.1)
         ensure(drawer.isVisible && drawer.isKeyWindow, "drawer focus")
+        try capturePanel(drawer, named: "drawer-surface", radius: Glass.launchpadRadius)
         var didReturn = false
         drawer.putBack = { row, point in didReturn = row.task == entry.task && point == nil }
         let back = descendants(drawer.contentView!).compactMap { $0 as? NSButton }

@@ -2,6 +2,7 @@ import AppKit
 
 /// Mirror only the short label a running app has already made public in the Dock.
 /// No notification database, message bodies, or screen capture are involved.
+@MainActor
 final class DockBadges {
     private let queue = DispatchQueue(label: "local.windowbar.badges", qos: .utility)
     private var timer: Timer?
@@ -18,36 +19,51 @@ final class DockBadges {
             if !values.isEmpty { values.removeAll(); changed() }
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         timer?.tolerance = 1
         refresh()
     }
 
     func refresh() {
         guard !busy, timer != nil, AXIsProcessTrusted(),
-              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return }
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+                  .first(where: { $0.bundleURL?.path == "/System/Library/CoreServices/Dock.app" }),
+              !dock.isTerminated else { return }
+        let pid = dock.processIdentifier
+        guard pid > 1 else { return }
         let token = generation
         busy = true
         queue.async { [weak self] in
-            let values = Self.read(pid: dock.processIdentifier)
+            let values = Self.read(pid: pid)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.busy = false
-                guard token == self.generation, let values, self.values != values else { return }
-                self.values = values
-                self.changed()
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.busy = false
+                    if token != self.generation {
+                        if self.timer != nil { self.refresh() }
+                        return
+                    }
+                    guard let values, self.values != values else { return }
+                    self.values = values
+                    self.changed()
+                }
             }
         }
     }
 
-    static func read(pid: pid_t) -> [String: String]? {
+    nonisolated static func read(pid: pid_t) -> [String: String]? {
         let root = AX.app(pid)
-        guard let children = AX.get(root, kAXChildrenAttribute) as? [AXUIElement],
-              let list = children.first(where: { AX.get($0, kAXRoleAttribute) as? String == kAXListRole }),
-              let icons = AX.get(list, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        guard let children = AX.get(root, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        for child in children { AX.setTimeout(child) }
+        guard let list = children.first(where: { AX.get($0, kAXRoleAttribute) as? String == kAXListRole }) else { return nil }
+        AX.setTimeout(list)
+        guard let icons = AX.get(list, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
         var result = [String: String]()
         let fields = [kAXSubroleAttribute, kAXURLAttribute, "AXStatusLabel"] as CFArray
         for icon in icons {
+            AX.setTimeout(icon)
             var response: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(icon, fields, [], &response) == .success,
                   let info = response as? [Any], info.count == 3, info[0] as? String == "AXApplicationDockItem",
@@ -58,10 +74,13 @@ final class DockBadges {
         return result
     }
 
-    static func compact(_ label: String) -> String? {
+    nonisolated static func compact(_ label: String) -> String? {
         let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean != "0" else { return nil }
-        if let count = Int(clean), count >= 0 { return count > 99 ? "99+" : String(count) }
+        guard !clean.isEmpty else { return nil }
+        if let count = Int(clean) {
+            if count == 0 { return nil }
+            if count > 0 { return count > 99 ? "99+" : String(count) }
+        }
         return clean.count <= 3 ? clean : "•"
     }
 

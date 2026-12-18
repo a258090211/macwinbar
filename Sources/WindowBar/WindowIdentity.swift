@@ -9,7 +9,13 @@ struct WindowIdentity {
     private var missingSince = [UUID: TimeInterval]()
     private var history = [CGWindowID: UUID]()
     var needsConfirmation: Bool { !missingSince.isEmpty }
+    var missingIDs: Set<UUID> { Set(missingSince.keys) }
     var handles: Set<AXUIElement> { Set(records.filter { !$0.reopenApplication }.map(\.element)) }
+
+    private static func close(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance &&
+        abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+    }
 
     init(reopenPID: pid_t? = nil) { self.reopenPID = reopenPID }
 
@@ -55,8 +61,11 @@ struct WindowIdentity {
                 guard !prior.minimized, let priorNumber = prior.number, !incoming.contains(priorNumber),
                       server[priorNumber]?.onScreen == false else { return false }
                 if let remembered = history[number] { return remembered == prior.id }
-                return prior.frame == frame && server[number]?.frame == frame &&
-                    server[priorNumber]?.frame == frame && unmatched.count == 1
+                guard let priorFrame = prior.frame,
+                      let currentServer = server[number]?.frame,
+                      let priorServer = server[priorNumber]?.frame else { return false }
+                return Self.close(priorFrame, frame) && Self.close(currentServer, frame) &&
+                    Self.close(priorServer, frame) && unmatched.count == 1
             }
             if candidates.count == 1, let match = candidates.first { inherit(i, match) }
         }
@@ -74,13 +83,15 @@ struct WindowIdentity {
         // A resident app can withdraw its last window completely, including its
         // WindowServer number. Keep the slot, never the dead action target.
         if let pid = reopenPID {
+            // A hidden or minimized window may retain its server number after AX
+            // stops exposing it. The last slot must still be able to reopen the app.
             if next.count <= 1, next.first?.available != true {
                 let prior = next.first ?? records.first(where: { $0.id == lastFocus }) ?? records.first
                 next = [TrackedWindow(element: AX.app(pid), pid: pid, title: "", frame: prior?.frame,
                                       minimized: true, fullScreen: false, id: prior?.id ?? UUID(),
                                       available: false, reopenApplication: true)]
                 missing.removeAll()
-            } else if let anchor = records.first, anchor.reopenApplication, !next.isEmpty {
+            } else if let anchor = records.first, anchor.reopenApplication {
                 let i = next.firstIndex { $0.element == snapshot.focused } ?? 0
                 next[i].id = anchor.id
                 if next[i].frame == nil || hidden || next[i].minimized {

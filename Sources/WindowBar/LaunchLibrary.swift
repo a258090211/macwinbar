@@ -42,6 +42,7 @@ struct LaunchSearch: Equatable {
 /// A path appears once in the current grid. A manual edit freezes the suggested
 /// row, so launching an app never moves a hand-placed icon.
 final class LaunchLibrary {
+    static let maxFavorites = 6
     typealias Entry = Launcher.Entry
     struct Sections {
         var favorites: [Entry]
@@ -52,6 +53,7 @@ final class LaunchLibrary {
     private let favoritesKey = "launchpadFavorites"
     private let orderKey = "launchpadOrder"
     private let usageKey = "launchpadUsage"
+    var changed: (() -> Void)?
 
     init(defaults: UserDefaults) { self.defaults = defaults }
 
@@ -59,11 +61,23 @@ final class LaunchLibrary {
     var hasCustomOrder: Bool { defaults.object(forKey: orderKey) != nil }
     var showFavorites: Bool {
         get { !defaults.bool(forKey: "hideLaunchpadFavorites") }
-        set { defaults.set(!newValue, forKey: "hideLaunchpadFavorites") }
+        set {
+            guard showFavorites != newValue else { return }
+            defaults.set(!newValue, forKey: "hideLaunchpadFavorites")
+            changed?()
+        }
     }
 
-    func resetFavorites() { defaults.removeObject(forKey: favoritesKey) }
-    func resetOrder() { defaults.removeObject(forKey: orderKey) }
+    func resetFavorites() {
+        let had = hasCustomFavorites
+        defaults.removeObject(forKey: favoritesKey)
+        if had { changed?() }
+    }
+    func resetOrder() {
+        let had = hasCustomOrder
+        defaults.removeObject(forKey: orderKey)
+        if had { changed?() }
+    }
 
     func recordLaunch(_ url: URL) {
         guard showFavorites && !hasCustomFavorites else { return }
@@ -105,25 +119,33 @@ final class LaunchLibrary {
         let source = (toFavorites ? favorites : grid).firstIndex(of: path)
         let index = max(0, gap - ((source ?? Int.max) < gap ? 1 : 0))
         let wasFavorite = favorites.contains(path)
+        let visible = Set(favorites)
         let prior = defaults.stringArray(forKey: favoritesKey) ?? []
         favorites.removeAll { $0 == path }
         let oldIndex = grid.firstIndex(of: path)
         grid.removeAll { $0 == path }
+        var evicted: String?
         if toFavorites {
             guard capacity > 0 else { return }
             favorites.insert(path, at: min(index, favorites.count, capacity - 1))
             if favorites.count > capacity {
-                grid.insert(favorites.removeLast(), at: oldIndex ?? 0)
+                let removed = favorites.removeLast()
+                evicted = removed
+                grid.insert(removed, at: oldIndex ?? 0)
             }
         } else {
             grid.insert(path, at: min(index, grid.count))
         }
         if wasFavorite || toFavorites {
             // A narrow display may show only part of a saved six-icon row.
-            let hidden = prior.dropFirst(capacity).filter { $0 != path && !favorites.contains($0) }
-            defaults.set(Array((favorites + hidden).prefix(6)), forKey: favoritesKey)
+            var hidden = prior.filter { !visible.contains($0) && $0 != path && !favorites.contains($0) }
+            if let evicted, capacity < Self.maxFavorites, !hidden.isEmpty, !favorites.contains(evicted) {
+                hidden.insert(evicted, at: 0)
+            }
+            defaults.set(Array((favorites + hidden).prefix(Self.maxFavorites)), forKey: favoritesKey)
         }
         defaults.set(grid, forKey: orderKey)
+        changed?()
     }
 }
 

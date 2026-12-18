@@ -31,17 +31,19 @@ private final class TaskGlass: NSGlassEffectView {
         guard adjustOptics, !pending, window != nil else { return }
         pending = true
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            defer { self.pending = false }
-            guard self.window != nil else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            if self.refreshAppearance {
-                self.refreshAppearance = false
-                WBRefreshGlassAppearance(self)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                defer { self.pending = false }
+                guard self.window != nil else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                if self.refreshAppearance {
+                    self.refreshAppearance = false
+                    WBRefreshGlassAppearance(self)
+                }
+                if let layer = self.layer { WBAdjustMaterial(layer) }
+                CATransaction.commit()
             }
-            if let layer = self.layer { WBAdjustMaterial(layer) }
-            CATransaction.commit()
         }
     }
 }
@@ -59,6 +61,44 @@ private final class StripGlassHost: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+}
+
+@available(macOS 26, *)
+private final class GlassShell: NSView {
+    let glass: TaskGlass
+
+    init(glass: TaskGlass, radius: CGFloat) {
+        self.glass = glass
+        super.init(frame: glass.frame)
+        Glass.clip(self, radius: radius)
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+final class GlassSurface: NSView {
+    private let radius: CGFloat
+    private let useFlipped: Bool
+    override var isFlipped: Bool { useFlipped }
+
+    init(radius: CGFloat, flipped: Bool = false) {
+        self.radius = radius
+        self.useFlipped = flipped
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard Glass.accessible else { return }
+        Glass.drawSurface(in: bounds, radius: radius, native: true)
+    }
 }
 
 enum Glass {
@@ -118,9 +158,20 @@ enum Glass {
     static func radius(_ value: CGFloat, on view: NSView) {
         if #available(macOS 26.0, *), let host = view as? StripGlassHost {
             host.plate.cornerRadius = value
+        } else if #available(macOS 26.0, *), let shell = view as? GlassShell {
+            shell.glass.cornerRadius = value
+            shell.layer?.cornerRadius = value
         } else if #available(macOS 26.0, *), let glass = view as? NSGlassEffectView {
             glass.cornerRadius = value
         } else { view.layer?.cornerRadius = value }
+    }
+
+    /// The material owns its highlight. Clip the entire stack too, including
+    /// hosted preview layers, during frame changes and appearance transitions.
+    static func clip(_ view: NSView, radius: CGFloat) {
+        view.wantsLayer = true
+        view.layer?.cornerRadius = radius
+        view.layer?.masksToBounds = true
     }
 
     static func wrap(_ content: NSView, radius: CGFloat) -> NSView {
@@ -141,15 +192,14 @@ enum Glass {
             }
             glass.style = strip == nil ? .regular : .clear
             glass.contentView = content
-            return glass
+            guard strip == nil else { return glass }
+            return GlassShell(glass: glass, radius: radius)
         }
         let blur = NSVisualEffectView(frame: content.bounds)
         blur.material = strip == nil ? .popover : .menu
         blur.state = .active
         blur.blendingMode = .behindWindow
-        blur.wantsLayer = true
-        blur.layer?.cornerRadius = radius
-        blur.layer?.masksToBounds = true
+        clip(blur, radius: radius)
         blur.addSubview(content)
         return blur
     }

@@ -49,6 +49,7 @@ final class Launcher {
     private let key = "pinnedApplications"
     private let workspace = NSWorkspace.shared
     private let icons = NSCache<NSURL, NSImage>()
+    private let fileIcons = NSCache<NSURL, NSImage>()
     private(set) var pinned: [URL]
     private(set) var drawer: [URL]
     var changed: () -> Void = {}
@@ -59,6 +60,7 @@ final class Launcher {
         drawer = (defaults.stringArray(forKey: "drawerApps") ?? []).map { URL(fileURLWithPath: $0) }
             .filter { $0.pathExtension.lowercased() == "app" && FileManager.default.fileExists(atPath: $0.path) }
         icons.countLimit = 96
+        fileIcons.countLimit = 256
         if let stored = defaults.stringArray(forKey: key) {
             pinned = stored.map { URL(fileURLWithPath: $0) }
         } else {
@@ -67,12 +69,20 @@ final class Launcher {
             pinned = [finder, browser].compactMap { $0 }
         }
         pinned = pinned.filter { FileManager.default.fileExists(atPath: $0.path) }
+        library.changed = { [weak self] in self?.changed() }
     }
 
     func icon(_ url: URL) -> NSImage {
         if let existing = icons.object(forKey: url as NSURL) { return existing }
         let image = workspace.icon(forFile: url.path)
         icons.setObject(image, forKey: url as NSURL)
+        return image
+    }
+
+    func fileIcon(_ url: URL) -> NSImage {
+        if let existing = fileIcons.object(forKey: url as NSURL) { return existing }
+        let image = workspace.icon(forFile: url.path)
+        fileIcons.setObject(image, forKey: url as NSURL)
         return image
     }
 
@@ -109,9 +119,13 @@ final class Launcher {
 
     func isPinned(_ url: URL) -> Bool { pinned.contains { $0.path == url.path } }
 
+    static func folderSortKey(_ url: URL) -> String { "folderOrder." + url.path }
+
     func toggle(_ url: URL) {
-        if isPinned(url) { pinned.removeAll { $0.path == url.path } }
-        else {
+        if isPinned(url) {
+            pinned.removeAll { $0.path == url.path }
+            if !Self.isApplication(url) { defaults.removeObject(forKey: Self.folderSortKey(url)) }
+        } else {
             if inDrawer(url) { store(url, inDrawer: false) }
             pinned.append(url)
         }
@@ -139,25 +153,6 @@ final class Launcher {
         store(url, inDrawer: inDrawer)
         if !inDrawer && !isPinned(url) { toggle(url) }
         return true
-    }
-
-    func folderMenu(_ url: URL) -> NSMenu {
-        let menu = NSMenu()
-        menu.command("在访达中打开「" + name(url) + "」", symbol: "folder") { [weak self] in self?.open(url) }
-        if let iterator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
-                  options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) {
-            var items: [URL] = []
-            while items.count <= 16, let entry = iterator.nextObject() as? URL { items.append(entry) }
-            menu.addItem(.separator())
-            if items.isEmpty { menu.header("文件夹为空") }
-            for file in items.prefix(16).sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
-                menu.command(String(name(file).prefix(48)), icon: icon(file)) { [weak self] in self?.open(file) }
-            }
-            if items.count > 16 {
-                menu.command("查看全部…", symbol: "ellipsis") { [weak self] in self?.open(url) }
-            }
-        }
-        return menu
     }
 
     func move(_ source: URL, to target: URL, after: Bool) {

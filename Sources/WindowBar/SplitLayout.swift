@@ -14,7 +14,12 @@ struct SplitLayout: Equatable {
     init(area: CGRect, boundary: CGFloat? = nil, leftMin: CGFloat = 1, rightMin: CGFloat = 1) {
         self.area = area
         let middle = floor(area.midX)
-        self.boundary = min(area.maxX - rightMin, max(area.minX + leftMin, (boundary ?? middle).rounded()))
+        let target = (boundary ?? middle).rounded()
+        if leftMin + rightMin > area.width {
+            self.boundary = min(area.maxX, max(area.minX, target))
+        } else {
+            self.boundary = min(area.maxX - rightMin, max(area.minX + leftMin, target))
+        }
     }
 
     subscript(side: SplitSide) -> CGRect {
@@ -205,10 +210,12 @@ struct SplitGrid: Equatable {
     }
 
     func feedback(for seam: SplitSeam) -> String {
-        let x = Int((100 * frames[0].width / area.width).rounded())
-        let y = Int((100 * (template == .mainLeft ? frames[1] : frames[0]).height / area.height).rounded())
+        let width = max(1, area.width)
+        let height = max(1, area.height)
+        let x = Int((100 * frames[0].width / width).rounded())
+        let y = Int((100 * (template == .mainLeft ? frames[1] : frames[0]).height / height).rounded())
         if template == .thirds {
-            let last = Int((100 * frames[2].width / area.width).rounded())
+            let last = Int((100 * frames[2].width / width).rounded())
             return "\(x)% / \(100 - x - last)% / \(last)%"
         }
         if seam == .center { return "\(x)%  ×  \(y)%" }
@@ -271,7 +278,7 @@ struct SnapBarLayout: Equatable {
         let perRow = area.width < 680 ? 4 : templates.count
         let rowCount = (templates.count + perRow - 1) / perRow
         let gap: CGFloat = 14, pad: CGFloat = 16
-        let w = min(96, floor((area.width - 24 - pad * 2 + gap) / CGFloat(perRow)) - gap)
+        let w = max(1, min(96, floor((area.width - 24 - pad * 2 + gap) / CGFloat(perRow)) - gap))
         let h = min(64, max(50, (w * 2 / 3).rounded()))
         let width = pad * 2 + (w + gap) * CGFloat(perRow) - gap
         let height = pad * 2 + (h + gap) * CGFloat(rowCount) - gap

@@ -36,6 +36,21 @@ final class TaskbarView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        escapeTimer?.invalidate()
+        timer?.invalidate()
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            escapeTimer?.invalidate(); escapeTimer = nil
+            timer?.invalidate(); timer = nil
+            if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor); self.escapeMonitor = nil }
+        }
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if sender.draggingPasteboard.availableType(from: [drawerType]) != nil && sender.draggingSource != nil { return .move }
         return sender.draggingPasteboard.availableType(from: [.fileURL]) == nil ? [] : .copy
@@ -144,7 +159,7 @@ final class TaskbarView: NSView {
         var end = layout.margin
         place(BarItem(id: .launcher, title: "启动台"), x: end, width: layout.button)
         end += layout.button
-        if needsPermission {
+        if needsPermission && layout.permissionWidth > 0 {
             end += layout.gap
             place(BarItem(id: .permission, title: "启用窗口切换", help: "允许辅助功能后，可以逐个切换和排列窗口"),
                   x: end, width: layout.permissionWidth)
@@ -230,8 +245,10 @@ final class TaskbarView: NSView {
         }
         if let drawer = buttons[.drawer] {
             let accepts = !source.item.isFolder && drawer.frame.contains(point)
-            drawer.isHighlighted = accepts
-            drawer.needsDisplay = true
+            if drawer.isHighlighted != accepts {
+                drawer.isHighlighted = accepts
+                drawer.needsDisplay = true
+            }
             if accepts { drop = (source.item.buttonID, .drawer, .after); candidate = nil; insertion = nil }
         }
         if dwell.candidate != candidate {
@@ -241,8 +258,10 @@ final class TaskbarView: NSView {
             if candidate != nil {
                 let timer = Timer(timeInterval: HoverDrop<BarItem.ID>.delay + 0.01, repeats: false) {
                     [weak self, weak source] _ in
-                    guard let self, let source, self.isDragging else { return }
-                    self.updateTarget(source, at: self.lastPoint)
+                    MainActor.assumeIsolated {
+                        guard let self, let source, self.isDragging else { return }
+                        self.updateTarget(source, at: self.lastPoint)
+                    }
                 }
                 self.timer = timer
                 RunLoop.main.add(timer, forMode: .common)
@@ -267,8 +286,11 @@ final class TaskbarView: NSView {
             }
         }
         ghost?.isHidden = ready || incoming != nil || !bounds.contains(point)
-        marker = ready ? nil : insertion
-        needsDisplay = true
+        let nextMarker = ready ? nil : insertion
+        if marker != nextMarker {
+            marker = nextMarker
+            needsDisplay = true
+        }
     }
 
     func finishDrag(_ source: BarButton, at point: CGPoint) {
@@ -298,9 +320,11 @@ final class TaskbarView: NSView {
 
     // The non-activating bar cannot become key. Check just Escape during
     // a drag without installing a global keyboard event monitor.
-    static func watchEscape(_ cancel: @escaping () -> Void) -> Timer {
+    static func watchEscape(_ cancel: @escaping @MainActor () -> Void) -> Timer {
         let timer = Timer(timeInterval: 0.025, repeats: true) { _ in
-            if CGEventSource.keyState(.combinedSessionState, key: 53) { cancel() }
+            if CGEventSource.keyState(.combinedSessionState, key: 53) {
+                MainActor.assumeIsolated { cancel() }
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         return timer

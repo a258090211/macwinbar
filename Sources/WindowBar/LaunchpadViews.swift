@@ -1,13 +1,9 @@
 import AppKit
 
-class LaunchGrid: NSView {
+final class LaunchSurface: NSView {
     override var isFlipped: Bool { true }
-}
-
-final class LaunchSurface: LaunchGrid {
     var drop: ((CGPoint, Bool) -> Bool)?
     var exit: (() -> Void)?
-    var searchBox = CGRect.zero
     var divider: CGFloat? { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -41,9 +37,9 @@ final class AppTile: NSButton, NSDraggingSource {
     var endDrag: ((NSDragOperation) -> Void)?
     var entry: Launcher.Entry?
     var selected = false { didSet { if oldValue != selected { needsDisplay = true } } }
-    var dim = false { didSet { needsDisplay = true } }
+    var dim = false { didSet { if oldValue != dim { needsDisplay = true } } }
     private var start: CGPoint?
-    private var hovered = false { didSet { needsDisplay = true } }
+    var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
 
     init() {
         super.init(frame: .zero)
@@ -126,7 +122,7 @@ final class AppTile: NSButton, NSDraggingSource {
 }
 
 final class PageDot: NSButton {
-    var current = false { didSet { needsDisplay = true } }
+    var current = false { didSet { if oldValue != current { needsDisplay = true } } }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(current ? 0.85 : isHighlighted ? 0.55 : 0.25).setFill()
         let w: CGFloat = current ? 13 : 5
