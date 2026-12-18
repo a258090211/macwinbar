@@ -10,6 +10,9 @@ private final class Fixture: NSObject, NSApplicationDelegate {
             let bounds = NSRect(x: 110 + offset * 385, y: 185 + offset * 70, width: 340, height: 180)
             let window = NSWindow(contentRect: bounds, styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
+            if CommandLine.arguments.contains("--split-fixture") {
+                window.minSize = NSSize(width: 280, height: 150)
+            }
             if CommandLine.arguments.contains("--fixed") {
                 window.styleMask.remove(.resizable)
                 window.minSize = window.frame.size
@@ -189,7 +192,7 @@ struct Smoke {
             try check(until { AX.frame(target.element) == display.target(.left, current: expected) }, "manual resize")
             actions.restoreAvoidance()
             var drained = false
-            actions.restoreGroupWindows { drained = true }
+            actions.drain { drained = true }
             try check(until { drained }, "drain avoidance changes")
             try check(AX.frame(target.element) == display.target(.left, current: expected), "undid manual resize")
             print("PASS targeted focus, maximized avoidance, opt-out restore, manual override")

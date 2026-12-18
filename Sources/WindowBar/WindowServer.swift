@@ -55,3 +55,81 @@ enum WindowServer {
         return result
     }
 }
+
+extension WindowServer {
+    /// Front to back, no titles or pixel data. Include ordinary floating panels
+    /// when testing occlusion, but never the WindowBar overlays themselves.
+    struct Surface {
+        let pid: pid_t
+        let number: CGWindowID
+        let frame: CGRect
+        let layer: Int
+
+        func belongs(to window: TrackedWindow) -> Bool {
+            if let id = window.number { return window.pid == pid && id == number }
+            guard window.pid == pid, let rect = window.frame else { return false }
+            return SplitLayout.close(frame, rect)
+        }
+    }
+
+    static func surfaces() -> [Surface]? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                     kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return rows.compactMap { row in
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  let layer = row[kCGWindowLayer as String] as? Int, (0...25).contains(layer),
+                  let number = row[kCGWindowNumber as String] as? CGWindowID,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw), frame.width > 1, frame.height > 1,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { return nil }
+            return Surface(pid: pid, number: number, frame: frame, layer: layer)
+        }
+    }
+}
+
+extension WindowServer {
+    // Only query membership for a user-initiated group operation. Off-screen
+    // minimized documents cannot be located using the visible surfaces alone.
+    private typealias Connection = @convention(c) () -> Int32
+    private typealias Desktops = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private typealias Membership = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private static let connection = symbol("CGSMainConnectionID", as: Connection.self)
+    private static let desktops = symbol("CGSCopyManagedDisplaySpaces", as: Desktops.self)
+    private static let membership = symbol("CGSCopySpacesForWindows", as: Membership.self)
+
+    struct CurrentSpaces {
+        private let active: Set<UInt64>
+        init() {
+            let rows = connection.flatMap { desktops?($0())?.takeRetainedValue() as? [[String: Any]] } ?? []
+            active = Set(rows.compactMap { row in
+                let space = row["Current Space"] as? [String: Any]
+                return (space?["ManagedSpaceID"] as? NSNumber)?.uint64Value
+            })
+        }
+
+        func contains(_ number: CGWindowID?) -> Bool? {
+            guard !active.isEmpty, let number, let connection,
+                  let spaces = membership?(connection(), 7, [number] as CFArray)?.takeRetainedValue() as? [NSNumber],
+                  !spaces.isEmpty else { return nil }
+            return spaces.contains { active.contains($0.uint64Value) }
+        }
+    }
+
+    /// Only foreign ordinary windows above a member and actually intersecting
+    /// it are blockers. An ambiguous match can never authorize a collapse.
+    static func groupIsInFront(_ members: [TrackedWindow], surfaces: [Surface]) -> Bool {
+        let ordinary = surfaces.filter { $0.layer == 0 }
+        var positions = Set<Int>()
+        for member in members {
+            let matches = ordinary.indices.filter { ordinary[$0].belongs(to: member) }
+            guard matches.count == 1, positions.insert(matches[0]).inserted else { return false }
+        }
+        return !positions.isEmpty && positions.allSatisfy { i in
+            !ordinary.indices.prefix(i).contains { j in
+                guard !positions.contains(j) else { return false }
+                let area = ordinary[i].frame.intersection(ordinary[j].frame)
+                return area.width > 0 && area.height > 0
+            }
+        }
+    }
+}

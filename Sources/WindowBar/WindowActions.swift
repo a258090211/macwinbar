@@ -8,30 +8,22 @@ enum WindowCommand {
 struct WindowTarget {
     let window: TrackedWindow
     let app: NSRunningApplication
-    var groupID: UUID? = nil
     var live: Bool { !app.isTerminated && app.processIdentifier == window.pid }
+}
+
+struct GroupResult {
+    var failed = Set<UUID>()
+    var stacking: [UUID] = []
+    var cancelled = false
 }
 
 /// The sole writer of window attributes. Only explicit user actions enter this queue.
 final class WindowActions {
     private let queue = DispatchQueue(label: "local.windowbar.commands", qos: .userInteractive)
     private let lock = NSLock()
-    private var latestSelection: [UUID: UUID] = [:]
+    private var selection = UUID()
     private var previous: [UUID: CGRect] = [:]
 
-    // Access only on queue. Never claim a window that was minimized before a group switch.
-    private struct Tucked {
-        let scope: UUID
-        let app: NSRunningApplication
-        var element: AXUIElement
-        var whileHidden = false
-    }
-    private var tucked: [UUID: Tucked] = [:]
-
-    // Only this serial queue owns the bookkeeping. A batch may talk to several AX providers at once.
-    private var pendingHide: [UUID: UUID] = [:]
-    private var hiddenApps: [NSRunningApplication: UUID] = [:]
-    private var lastReveal: (time: TimeInterval, windows: Set<AXUIElement>)?
     private var fast = true
     private var preciseFocus = true
     private var lastFocus: (pid: pid_t, window: AXUIElement, time: TimeInterval)?
@@ -44,21 +36,12 @@ final class WindowActions {
         queue.async { self.fast = enabled }
     }
 
-    func resumeHidden(_ apps: [NSRunningApplication], minimized: [WindowTarget], scope: UUID) {
-        queue.async { [self] in
-            for app in apps where !app.isTerminated && app.isHidden { hiddenApps[app] = scope }
-            for target in minimized where target.live && target.window.minimized {
-                tucked[target.window.id] = Tucked(scope: scope, app: target.app, element: target.window.element,
-                                                   whileHidden: target.app.isHidden)
-            }
-        }
+    func cancelSelection() {
+        lock.withLock { selection = UUID() }
     }
 
-    func didUnhide(_ app: NSRunningApplication) {
-        // Once the user has brought it back, a subsequent Command-H belongs to them.
-        queue.async { [self] in
-            if !app.isHidden { hiddenApps[app] = nil }
-        }
+    func drain(_ completion: @escaping () -> Void) {
+        queue.async { DispatchQueue.main.async { completion() } }
     }
 
     private static func batch<Input, Output>(_ items: [Input], _ work: (Input) -> Output) -> [Output] {
@@ -72,182 +55,104 @@ final class WindowActions {
         return results.map { $0! }
     }
 
-    func selectGroup(_ members: [WindowTarget], others: [WindowTarget], scope: UUID,
-                     completion: @escaping (Bool) -> Void) {
-        let selection = UUID()
-        lock.withLock { latestSelection[scope] = selection }
+    /// Commands carry no list of peers. A switch never needs to hide another
+    /// document, and closing the bar has no group visibility state to replay.
+    func group(_ command: GroupCommand, members: [WindowTarget], complete: Bool = true,
+               completion: @escaping (GroupResult) -> Void) {
+        let ticket = UUID()
+        lock.withLock { selection = ticket }
         queue.async { [self] in
-            pendingHide[scope] = nil
-            // Skip superseded requests that have not yet touched the desktop.
-            let current = lock.withLock {
-                guard latestSelection[scope] == selection else { return false }
-                latestSelection[scope] = nil
-                return true
-            }
-            guard current else {
-                DispatchQueue.main.async { completion(true) }
-                return
-            }
-            let included = Set(members.map { $0.window.element })
-            let peers = others.filter { !included.contains($0.window.element) }
-            let swaps = stage(members, peers: peers)
-            let stagedApps = Set(swaps.map(\.app))
-            guard reveal(members, staged: stagedApps, departing: swaps.filter(\.wholeApp).map(\.app)) else {
-                DispatchQueue.concurrentPerform(iterations: swaps.count) { rollback(swaps[$0]) }
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-            lastReveal = (ProcessInfo.processInfo.systemUptime, included)
-            for swap in swaps {
-                if swap.wholeApp { hiddenApps[swap.app] = scope }
-                else {
-                    for target in swap.lower {
-                        tucked[target.window.id] = Tucked(scope: scope, app: target.app, element: target.window.element, whileHidden: true)
-                    }
-                }
-            }
-            let keepVisible = Set(members.map { $0.window.pid })
-            let remaining = peers.filter { !stagedApps.contains($0.app) }
-            let unresolved = collapse(remaining, automatic: scope, keepVisible: keepVisible)
-            if !unresolved.isEmpty {
-                let request = UUID()
-                pendingHide[scope] = request
-                queue.asyncAfter(deadline: .now() + 0.12) { [self] in
-                    guard pendingHide[scope] == request else { return }
-                    pendingHide[scope] = nil
-                    _ = collapse(unresolved, automatic: scope, keepVisible: keepVisible)
-                }
-            }
-            DispatchQueue.main.async { completion(true) }
+            let current = { self.lock.withLock { self.selection == ticket } }
+            var result = changeGroup(command, members, complete: complete, current: current)
+            result.cancelled = !current()
+            DispatchQueue.main.async { completion(result) }
         }
     }
 
-    func minimizeGroup(_ members: [WindowTarget], scope: UUID, completion: @escaping (Bool) -> Void) {
-        queue.async { [self] in
-            pendingHide[scope] = nil
-            let success = collapse(members, automatic: nil).isEmpty
-            DispatchQueue.main.async { completion(success) }
-        }
+    private struct GroupMember {
+        let target: WindowTarget
+        let minimized: Bool
+        let hidden: Bool
+        var window: TrackedWindow { target.window }
     }
 
-    /// One app can supply windows to several groups. While it is hidden, the Dock
-    /// can change miniaturization state without playing a flight animation per window.
-    private struct Swap {
-        let app: NSRunningApplication
-        let wasHidden: Bool
-        let incoming: [WindowTarget]
-        let lower: [WindowTarget]
-        let restore: [WindowTarget]
-        var wholeApp: Bool { incoming.isEmpty }
-    }
-
-    private func stage(_ members: [WindowTarget], peers: [WindowTarget]) -> [Swap] {
-        guard fast, !members.isEmpty, members.allSatisfy({ $0.live && !$0.window.fullScreen }) else { return [] }
-        let incoming = Dictionary(grouping: members, by: { $0.window.pid })
-        let outgoing = Dictionary(grouping: peers, by: { $0.window.pid })
-        let shared = Set(incoming.keys.filter { pid in
-            guard let first = incoming[pid]?.first, first.app.activationPolicy == .regular else { return false }
-            return outgoing[pid]?.contains { $0.groupID != first.groupID } == true
-        })
-        guard !shared.isEmpty else { return [] }
-
-        let related = Set(peers.filter { shared.contains($0.window.pid) }.compactMap(\.groupID))
-        let candidates = outgoing.keys.filter { pid in
-            if shared.contains(pid) { return true }
-            // A separate app in the departing group should vanish with the shared ones.
-            return incoming[pid] == nil && outgoing[pid]?.contains {
-                $0.groupID.map(related.contains) == true
-            } == true
-        }
-        let frames = Self.visibleFrames()
-        let recent = lastReveal.flatMap {
-            ProcessInfo.processInfo.systemUptime - $0.time < 0.35 ? $0.windows : nil
-        } ?? []
-        let plans = Self.batch(Array(candidates)) { pid -> Swap? in
-            let leaving = outgoing[pid] ?? []
-            let arriving = incoming[pid] ?? []
-            guard let app = leaving.first?.app, app.activationPolicy == .regular else { return nil }
-            let plan = Self.planSwap(app, incoming: arriving, outgoing: leaving, frames: frames[pid] ?? [])
-            guard plan == nil, leaving.contains(where: { recent.contains($0.window.element) }) else { return plan }
-            // An immediate second click can arrive before WindowServer lists the last group.
-            var retry: Swap?
-            _ = Self.confirm(timeout: 0.1) {
-                retry = Self.planSwap(app, incoming: arriving, outgoing: leaving, frames: Self.visibleFrames()[pid] ?? [])
-                return retry != nil
-            }
-            return retry
-        }.compactMap { $0 }
-        guard plans.contains(where: { !$0.wholeApp }) else { return [] }
-
-        // Already-hidden apps can be prepared before taking anything off screen.
-        // Keep the companion apps of the outgoing group visible until the handoff.
-        func prepare(_ plan: Swap) -> Bool {
-            if !plan.wasHidden {
-                guard setHidden(true, app: plan.app), waitForHidden(plan.app) else {
-                    _ = setHidden(false, app: plan.app)
-                    return false
-                }
-            }
-            for target in plan.restore { _ = setMinimized(false, target.window.element) }
-            for target in plan.lower { _ = setMinimized(true, target.window.element) }
-            guard Self.confirm(timeout: 0.55, {
-                plan.lower.allSatisfy { AX.bool($0.window.element, kAXMinimizedAttribute) == true } &&
-                plan.restore.allSatisfy { AX.bool($0.window.element, kAXMinimizedAttribute) == false }
-            }) else {
-                rollback(plan)
-                return false
-            }
-            return true
-        }
-        var ready = [Swap]()
-        for hidden in [true, false] {
-            let batch = plans.filter { !$0.wholeApp && $0.wasHidden == hidden }
-            ready += zip(batch, Self.batch(batch, prepare)).compactMap { $1 ? $0 : nil }
-        }
-        return ready.isEmpty ? [] : ready + plans.filter(\.wholeApp)
-    }
-
-    private static func planSwap(_ app: NSRunningApplication, incoming: [WindowTarget],
-                                 outgoing: [WindowTarget], frames: [CGRect]) -> Swap? {
-        let owner = AX.app(app.processIdentifier)
-        guard let hidden = AX.bool(owner, kAXHiddenAttribute), !hidden || !incoming.isEmpty,
-              let all = AX.get(owner, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
-        let targets = incoming + outgoing
-        let controlled = Set(targets.map { $0.window.element })
-        guard controlled.isSubset(of: Set(all)) else { return nil }
-        for extra in all where !controlled.contains(extra) {
-            guard let info = AX.info(extra) else { return nil }
-            if info.role == kAXScrollAreaRole && app.bundleIdentifier == "com.apple.finder" { continue }
-            guard info.role == kAXWindowRole, info.minimized == true, !info.fullScreen else { return nil }
-        }
-        var lower = [WindowTarget](), restore = [WindowTarget]()
-        let selected = Set(incoming.map { $0.window.element })
-        for target in targets {
-            let element = target.window.element
-            guard target.live, let info = AX.info(element), let minimized = info.minimized,
-                  info.role == kAXWindowRole, !info.fullScreen else { return nil }
-            if minimized {
-                if selected.contains(element) { restore.append(target) }
+    private func changeGroup(_ command: GroupCommand, _ members: [WindowTarget], complete: Bool,
+                             current: () -> Bool) -> GroupResult {
+        var result = GroupResult()
+        guard current(), !members.isEmpty else { return result }
+        let surfaces = WindowServer.surfaces() ?? []
+        let spaces = WindowServer.CurrentSpaces()
+        var ready: [GroupMember] = []
+        var focused: UUID?
+        for target in members {
+            let w = target.window
+            guard current() else { return result }
+            guard target.live, w.available, !w.reopenApplication, !w.fullScreen,
+                  let info = AX.info(w.element), info.role == kAXWindowRole, !info.fullScreen,
+                  let minimized = info.minimized, AX.bool(w.element, kAXModalAttribute) != true,
+                  (AX.get(w.element, "AXSheets") as? [AXUIElement] ?? []).isEmpty,
+                  spaces.contains(w.number) != false else {
+                result.failed.insert(w.id)
                 continue
             }
-            // Veto other displays, Spaces, sheets and panels we cannot safely touch.
-            guard let rect = info.frame else { return nil }
-            if hidden {
-                // AppKit also reports a hidden ordinary document as AXDialog.
-                guard info.subrole == kAXStandardWindowSubrole ||
-                      (info.subrole == kAXDialogSubrole && AX.bool(element, kAXModalAttribute) == false)
-                else { return nil }
-            } else {
-                guard info.subrole == kAXStandardWindowSubrole else { return nil }
-                if !frames.contains(where: { matches($0, rect) }) {
-                    guard let id = target.window.number, WindowServer.number(element) == id,
-                          WindowServer.list(pid: target.window.pid)?[id]?.onScreen == true else { return nil }
-                }
+            let owner = AX.app(w.pid)
+            let hidden = AX.bool(owner, kAXHiddenAttribute) ?? target.app.isHidden
+            guard hidden || minimized || surfaces.contains(where: { $0.layer == 0 && $0.belongs(to: w) }) else {
+                result.failed.insert(w.id)
+                continue
             }
-            if !selected.contains(element) { lower.append(target) }
+            if !minimized && !hidden && target.app.isActive && AX.child(owner, kAXFocusedWindowAttribute) == w.element {
+                focused = w.id
+            }
+            ready.append(GroupMember(target: target, minimized: minimized, hidden: hidden))
         }
-        guard !lower.isEmpty || !restore.isEmpty else { return nil }
-        return Swap(app: app, wasHidden: hidden, incoming: incoming, lower: lower, restore: restore)
+        let collapse = command == .minimize || (command == .toggle && complete && result.failed.isEmpty &&
+            focused != nil && ready.allSatisfy { !$0.minimized && !$0.hidden } &&
+            WindowServer.groupIsInFront(ready.map(\.window), surfaces: surfaces))
+        guard current(), !ready.isEmpty else { return result }
+        if collapse {
+            result.stacking = surfaces.compactMap { surface in
+                ready.first { surface.belongs(to: $0.window) }?.window.id
+            }
+        }
+        // One writer per provider. Never substitute AXHidden for AXMinimized,
+        // even when every visible window of this process is a group member.
+        let providers = Array(Dictionary(grouping: ready, by: { $0.window.pid }).values)
+        func apply(_ items: [GroupMember]) -> Set<UUID> {
+            var failures = Set<UUID>()
+            if !collapse, let first = items.first, items.contains(where: \.hidden) {
+                guard current(), unhide(first.target.app) else { return Set(items.map { $0.window.id }) }
+            }
+            for member in items where member.minimized != collapse {
+                let w = member.window
+                guard current() else { break }
+                guard member.target.live, setMinimized(collapse, w.element),
+                      Self.confirm(timeout: 0.65, {
+                          !current() || AX.bool(w.element, kAXMinimizedAttribute) == collapse
+                      }) else { failures.insert(w.id); continue }
+            }
+            return failures
+        }
+        let responses = fast ? Self.batch(providers, apply) : providers.map(apply)
+        for failed in responses { result.failed.formUnion(failed) }
+        guard !collapse, current() else { return result }
+        // Restore back-to-front in a deterministic order, then focus just one
+        // document. A failed or withdrawn member must not block its siblings.
+        let restored = ready.filter { !result.failed.contains($0.window.id) }
+        guard let lead = restored.first(where: { $0.window.id == focused }) ?? restored.first else { return result }
+        for member in restored.reversed() where member.window.id != lead.window.id {
+            guard current() else { return result }
+            let w = member.window
+            if !member.target.live || !raise(w.element, restoring: member.minimized || member.hidden) {
+                result.failed.insert(w.id)
+            }
+        }
+        guard current() else { return result }
+        if !lead.target.live || !focus(lead.window.element, owner: AX.app(lead.window.pid),
+                                      app: lead.target.app, waking: lead.hidden || lead.minimized) {
+            result.failed.insert(lead.window.id)
+        }
+        return result
     }
 
     private static func confirm(timeout: TimeInterval = 0.25, _ ready: () -> Bool) -> Bool {
@@ -257,137 +162,6 @@ final class WindowActions {
             Thread.sleep(forTimeInterval: 0.004)
         } while ProcessInfo.processInfo.systemUptime < deadline
         return false
-    }
-
-    private func waitForHidden(_ app: NSRunningApplication) -> Bool {
-        let owner = AX.app(app.processIdentifier)
-        return Self.confirm { AX.bool(owner, kAXHiddenAttribute) == true }
-    }
-
-    private func rollback(_ plan: Swap) {
-        if !plan.wholeApp {
-            for target in plan.lower where target.live { _ = setMinimized(false, target.window.element) }
-            for target in plan.restore where target.live { _ = setMinimized(true, target.window.element) }
-        }
-        _ = setHidden(plan.wasHidden, app: plan.app)
-        if !plan.wasHidden, !plan.wholeApp {
-            for target in plan.lower where target.live { _ = raise(target.window.element, restoring: true) }
-        }
-    }
-
-    private func reveal(_ members: [WindowTarget], staged: Set<NSRunningApplication>,
-                        departing: [NSRunningApplication]) -> Bool {
-        guard let lead = members.first, members.allSatisfy({ $0.live && !$0.window.fullScreen }) else { return false }
-        let apps = Set(members.map(\.app))
-        let hidden = Array(apps.filter { $0.isHidden || hiddenApps[$0] != nil || staged.contains($0) })
-        let outgoing = Set(departing)
-        let unhidden = Self.batch(hidden + departing) { setHidden(outgoing.contains($0), app: $0) }
-        for (app, ok) in zip(hidden, unhidden) where ok { hiddenApps[app] = nil }
-        guard unhidden.allSatisfy({ $0 }) else { return false }
-
-        // A provider may be busy completing an earlier minimize. Recheck that member once,
-        // without replaying successful restores or activating every app.
-        let minimized = Set(tucked.keys)
-        let restored = Self.batch(members) { member in
-            let element = member.window.element
-            let needsRestore = !staged.contains(member.app) && (AX.bool(element, kAXMinimizedAttribute) ??
-                (minimized.contains(member.window.id) || member.window.minimized))
-            if needsRestore && !setMinimized(false, element) { return false }
-            if element == lead.window.element { return true }
-            return raise(element, restoring: needsRestore) || set(element, kAXMainAttribute, kCFBooleanTrue)
-        }
-        for (member, ok) in zip(members, restored) where ok { tucked[member.window.id] = nil }
-        guard restored.allSatisfy({ $0 }) else { return false }
-        return focus(lead.window.element, owner: AX.app(lead.window.pid), app: lead.app, waking: hidden.contains(lead.app))
-    }
-
-    private enum Collapse {
-        case application([WindowTarget])
-        case window(WindowTarget)
-        case retry(WindowTarget)
-    }
-
-    // Hiding skips Dock animation only when no other visible window could be affected.
-    // Finder includes the desktop scroll area in AXWindows. It is not an app window.
-    private static func coversApp(_ targets: [WindowTarget]) -> Bool {
-        guard let first = targets.first, first.app.activationPolicy == .regular,
-              let all = AX.get(AX.app(first.window.pid), kAXWindowsAttribute) as? [AXUIElement],
-              !all.isEmpty else { return false }
-        let selected = Set(targets.map { $0.window.element })
-        let windows = Set(all)
-        guard selected.isSubset(of: windows) else { return false }
-        for other in windows.subtracting(selected) {
-            guard let info = AX.info(other) else { return false }
-            if info.role == kAXScrollAreaRole && first.app.bundleIdentifier == "com.apple.finder" { continue }
-            guard first.groupID != nil, info.role == kAXWindowRole, info.minimized == true, !info.fullScreen
-            else { return false }
-        }
-        return true
-    }
-
-    private func collapse(_ targets: [WindowTarget], automatic scope: UUID?,
-                          keepVisible: Set<pid_t> = []) -> [WindowTarget] {
-        let live = targets.filter { $0.live && !$0.app.isHidden && !$0.window.fullScreen }
-        guard !live.isEmpty else { return [] }
-        let frames = scope == nil ? [:] : Self.visibleFrames()
-        let byApp = Dictionary(grouping: live, by: { $0.window.pid })
-        let useFast = fast
-        let operations = Self.batch(Array(byApp.values)) { group -> [Collapse] in
-            var ready: [WindowTarget] = []
-            var deferred: [Collapse] = []
-            for target in group {
-                let window = target.window
-                if scope != nil, frames[window.pid] == nil { continue }
-                guard let info = AX.info(window.element), let minimized = info.minimized else {
-                    deferred.append(.retry(target))
-                    continue
-                }
-                guard !minimized, !info.fullScreen, info.role == kAXWindowRole else { continue }
-                if scope != nil {
-                    guard info.subrole == kAXStandardWindowSubrole else { continue }
-                    guard let rect = info.frame ?? window.frame,
-                          frames[window.pid]?.contains(where: { Self.matches($0, rect) }) == true else {
-                        deferred.append(.retry(target))
-                        continue
-                    }
-                }
-                ready.append(target)
-            }
-            // Unrelated single buttons must remain independently selectable after the switch.
-            let together = scope == nil || ready.count == 1 ||
-                (ready.first?.groupID != nil && ready.allSatisfy { $0.groupID == ready.first?.groupID })
-            if useFast, together, let first = ready.first, !keepVisible.contains(first.window.pid),
-               Self.coversApp(ready) {
-                return [.application(ready)]
-            }
-            return deferred + ready.map(Collapse.window)
-        }.flatMap { $0 }
-        let completed = Self.batch(operations) { operation -> Bool in
-            switch operation {
-            case .application(let group): return setHidden(true, app: group[0].app)
-            case .window(let target): return target.live && setMinimized(true, target.window.element)
-            case .retry: return false
-            }
-        }
-        var failed: [WindowTarget] = []
-        var fallback: [WindowTarget] = []
-        for (operation, ok) in zip(operations, completed) {
-            switch operation {
-            case .application(let group):
-                if ok { hiddenApps[group[0].app] = scope }
-                else { fallback += group }
-            case .window(let target):
-                if ok { tucked[target.window.id] = scope.map { Tucked(scope: $0, app: target.app, element: target.window.element) } }
-                else { failed.append(target) }
-            case .retry(let target): failed.append(target)
-            }
-        }
-        let minimized = Self.batch(fallback) { $0.live && setMinimized(true, $0.window.element) }
-        for (target, ok) in zip(fallback, minimized) {
-            if ok { tucked[target.window.id] = scope.map { Tucked(scope: $0, app: target.app, element: target.window.element) } }
-            else { failed.append(target) }
-        }
-        return failed
     }
 
     private static func matches(_ frame: CGRect, _ rect: CGRect) -> Bool {
@@ -408,27 +182,6 @@ final class WindowActions {
             frames[pid, default: []].append(rect)
         }
         return frames
-    }
-
-    func restoreGroupWindows(scope: UUID? = nil, completion: @escaping () -> Void) {
-        queue.async { [self] in
-            if let scope { pendingHide[scope] = nil } else { pendingHide.removeAll() }
-            let hidden = hiddenApps.compactMap { scope == nil || $1 == scope ? $0 : nil }
-            let restored = Self.batch(hidden) { $0.isTerminated || setHidden(false, app: $0) }
-            for (app, ok) in zip(hidden, restored) where ok { hiddenApps[app] = nil }
-            let items = Array(tucked.filter { scope == nil || $0.value.scope == scope })
-            let results = Self.batch(items) { _, entry in
-                let element = entry.element
-                if entry.app.isTerminated || AX.bool(element, kAXMinimizedAttribute) == false { return true }
-                guard setMinimized(false, element) else { return false }
-                if !entry.whileHidden { return true }
-                // Some providers clear AXMinimized without ordering the window onto the screen.
-                return Self.confirm { AX.bool(element, kAXMinimizedAttribute) == false } &&
-                    raise(element, restoring: true)
-            }
-            for (item, ok) in zip(items, results) where ok { tucked[item.key] = nil }
-            DispatchQueue.main.async { completion() }
-        }
     }
 
     /// Only undo a resize if the window still occupies exactly the rectangle we set.
@@ -505,11 +258,6 @@ final class WindowActions {
         }
         queue.async { [self] in
             lastAttempt = lastAttempt.filter { elements.contains($0.key) }
-            hiddenApps = hiddenApps.filter { !$0.key.isTerminated }
-            for window in windows where window.available && tucked[window.id] != nil {
-                tucked[window.id]?.element = window.element
-            }
-            tucked = tucked.filter { elements.contains($0.key) && !$0.value.app.isTerminated }
         }
     }
 
@@ -519,10 +267,9 @@ final class WindowActions {
 
     func perform(_ command: WindowCommand, on window: TrackedWindow, app: NSRunningApplication,
                  completion: @escaping (Bool) -> Void) {
+        cancelSelection()
         queue.async { [self] in
-            pendingHide.removeAll()
             let success = execute(command, on: window, app: app)
-            if success { tucked[window.id] = nil }
             DispatchQueue.main.async { completion(success) }
         }
     }
@@ -544,10 +291,6 @@ final class WindowActions {
                 ProcessInfo.processInfo.systemUptime - $0.time < 0.18 } ?? false
             if !siblingPending, app.isActive, !app.isHidden, AX.child(owner, kAXFocusedWindowAttribute) == target,
                AX.bool(target, kAXMinimizedAttribute) != true {
-                if fast, !window.fullScreen, Self.coversApp([WindowTarget(window: window, app: app)]), setHidden(true, app: app) {
-                    hiddenApps[app] = nil
-                    return true
-                }
                 return setMinimized(true, target)
             }
             return show(target, owner: owner, app: app)
@@ -582,9 +325,8 @@ final class WindowActions {
     }
 
     private func show(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication) -> Bool {
-        let waking = app.isHidden || hiddenApps[app] != nil
-        if waking { guard setHidden(false, app: app) else { return false } }
-        hiddenApps[app] = nil
+        let waking = app.isHidden || AX.bool(owner, kAXHiddenAttribute) == true
+        if waking { guard unhide(app) else { return false } }
         let restoring = AX.bool(window, kAXMinimizedAttribute) == true
         if restoring { guard setMinimized(false, window) else { return false } }
         return focus(window, owner: owner, app: app, waking: waking || restoring)
@@ -611,15 +353,11 @@ final class WindowActions {
         return result == .success
     }
 
-    // NSRunningApplication.hide() can report false after successfully submitting a request.
-    // Use the app's AX provider for both the write and the immediate state check.
-    private func setHidden(_ hidden: Bool, app: NSRunningApplication) -> Bool {
+    private func unhide(_ app: NSRunningApplication) -> Bool {
         guard !app.isTerminated else { return false }
         let owner = AX.app(app.processIdentifier)
-        let ok = set(owner, kAXHiddenAttribute, hidden ? kCFBooleanTrue : kCFBooleanFalse)
-        if ok || AX.bool(owner, kAXHiddenAttribute) == hidden { return true }
-        if !hidden { return app.unhide() || !app.isHidden }
-        return false
+        if set(owner, kAXHiddenAttribute, kCFBooleanFalse) || AX.bool(owner, kAXHiddenAttribute) == false { return true }
+        return app.unhide() || !app.isHidden
     }
 
     private func focus(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication, waking: Bool = false) -> Bool {
@@ -691,5 +429,108 @@ final class WindowActions {
 
     private func set(_ element: AXUIElement, _ key: String, _ value: CFTypeRef) -> Bool {
         AXUIElementSetAttributeValue(element, key as CFString, value) == .success
+    }
+}
+
+/// A split remembers the two pre-gesture frames independently of each window's
+/// single-window undo history. Never claim another app's newer position.
+struct SplitMove {
+    let target: WindowTarget
+    let from: CGRect
+    let to: CGRect
+    var original: CGRect? = nil
+}
+
+enum SplitResult: Equatable {
+    case applied
+    case limited(index: Int, width: CGFloat)
+    case stale
+    case failed
+}
+
+extension WindowActions {
+    static func splitFrame(_ target: WindowTarget) -> CGRect? {
+        let w = target.window
+        guard target.live, !target.app.isHidden, w.available, !w.reopenApplication,
+              let info = AX.info(w.element), info.role == kAXWindowRole,
+              info.subrole == kAXStandardWindowSubrole, info.minimized == false, !info.fullScreen,
+              let frame = info.frame else { return nil }
+        for name in [kAXPositionAttribute, kAXSizeAttribute] {
+            var writable = DarwinBoolean(false)
+            guard AXUIElementIsAttributeSettable(w.element, name as CFString, &writable) == .success,
+                  writable.boolValue else { return nil }
+        }
+        return frame
+    }
+
+    /// Filter slow or fixed-size providers off the UI and window command queues.
+    func splitCandidates(_ targets: [WindowTarget], completion: @escaping ([UUID]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let eligible = Self.batch(targets) { target in
+                Self.splitFrame(target) != nil
+            }
+            let result = zip(targets, eligible).compactMap { $1 ? $0.window.id : nil }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    func placeSplit(_ moves: [SplitMove], focus: UUID? = nil, restoring: Bool = false,
+                    completion: @escaping (SplitResult) -> Void) {
+        queue.async { [self] in
+            let result = applySplit(moves, restoring: restoring)
+            if result == .applied, let chosen = moves.first(where: { $0.target.window.id == focus })?.target {
+                _ = show(chosen.window.element, owner: AX.app(chosen.window.pid), app: chosen.app)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    private func applySplit(_ moves: [SplitMove], restoring: Bool) -> SplitResult {
+        guard !moves.isEmpty, Set(moves.map { $0.target.window.id }).count == moves.count,
+              let surfaces = WindowServer.surfaces() else { return .stale }
+        for item in moves {
+            let w = item.target.window
+            guard let frame = Self.splitFrame(item.target), SplitLayout.close(frame, item.from),
+                  surfaces.contains(where: { $0.layer == 0 && $0.belongs(to: w) }),
+                  item.to.width > 0, item.to.height > 0 else { return .stale }
+        }
+
+        var changed: [(SplitMove, CGRect)] = []
+        func rollback(_ result: SplitResult) -> SplitResult {
+            for (item, written) in changed.reversed() {
+                let element = item.target.window.element
+                guard item.target.live, let now = AX.frame(element), SplitLayout.close(now, written) else { continue }
+                _ = move(element, from: now, to: item.from)
+            }
+            return result
+        }
+        // Shrinking first makes a newly learned minimum width inexpensive to handle.
+        let order = moves.indices.sorted { moves[$0].to.width - moves[$0].from.width <
+                                           moves[$1].to.width - moves[$1].from.width }
+        for index in order {
+            let item = moves[index]
+            let element = item.target.window.element
+            guard let before = AX.frame(element), SplitLayout.close(before, item.from) else { return rollback(.stale) }
+            if before == item.to { continue }
+            let ok = move(element, from: before, to: item.to)
+            guard let actual = AX.frame(element) else { return rollback(.failed) }
+            if !SplitLayout.close(actual, before, tolerance: 0) { changed.append((item, actual)) }
+            guard ok, SplitLayout.close(actual, item.to) else {
+                if ok, actual.width > item.to.width + 2, abs(actual.height - item.to.height) <= 2 {
+                    return rollback(.limited(index: index, width: actual.width))
+                }
+                return rollback(.failed)
+            }
+        }
+        lock.withLock {
+            for item in moves {
+                let key = item.target.window.id
+                fitted[key] = nil
+                if restoring {
+                    if let old = previous[key], SplitLayout.close(item.to, old) { previous[key] = nil }
+                } else if let rect = item.original, previous[key] == nil { previous[key] = rect }
+            }
+        }
+        return .applied
     }
 }

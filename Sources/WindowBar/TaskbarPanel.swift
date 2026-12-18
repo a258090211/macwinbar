@@ -22,9 +22,8 @@ class TaskbarPanel: NSPanel {
     }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     let strip: TaskbarView
-    var scope = UUID()
     var drawerBadge: String?
-    var activeGroup: UUID?
+    var showingMembers = false { didSet { updatePresence() } }
     private(set) var display: Display
     private var glass: NSView
     private var expanded: CGRect
@@ -89,12 +88,12 @@ class TaskbarPanel: NSPanel {
     func updatePresence(inside: Bool? = nil) {
         hideTimer?.invalidate()
         let hovering = inside ?? frame.contains(NSEvent.mouseLocation)
-        if !autoHide || hovering || showingLauncher || strip.isDragging {
+        if !autoHide || hovering || showingLauncher || showingMembers || strip.isDragging {
             if collapsed { collapsed = false; applyFrame() }
         } else {
             hideTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
                 guard let self, !self.frame.contains(NSEvent.mouseLocation), !self.strip.isDragging,
-                      !self.showingLauncher else { return }
+                      !self.showingLauncher, !self.showingMembers else { return }
                 self.collapsed = true
                 self.applyFrame()
             }

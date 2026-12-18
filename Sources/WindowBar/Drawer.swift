@@ -16,6 +16,7 @@ private final class DrawerList: NSView {
 private final class DrawerRow: NSButton, NSDraggingSource {
     var open: (() -> Void)?
     var restore: ((NSPoint?) -> Void)?
+    var options: (() -> NSMenu?)?
     private var start: NSPoint?
     private let entry: DrawerEntry
     private var hovered = false { didSet { needsDisplay = true } }
@@ -47,7 +48,14 @@ private final class DrawerRow: NSButton, NSDraggingSource {
     @objc private func removeEntry() { restore?(nil) }
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
-    override func mouseDown(with event: NSEvent) { start = event.locationInWindow; isHighlighted = true }
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = options?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+    }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
+        start = event.locationInWindow
+        isHighlighted = true
+    }
     override func mouseUp(with event: NSEvent) {
         defer { start = nil; isHighlighted = false }
         if start != nil && bounds.contains(convert(event.locationInWindow, from: nil)) { launch() }
@@ -111,6 +119,7 @@ final class Drawer: NSPanel {
     private let add = NSButton()
     var choose: (() -> Void)?
     var open: ((DrawerEntry) -> Void)?
+    var options: ((DrawerEntry) -> NSMenu?)?
     var putBack: ((DrawerEntry, NSPoint?) -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -171,6 +180,7 @@ final class Drawer: NSPanel {
         }
         for (i, entry) in entries.enumerated() {
             let row = DrawerRow(entry: entry, frame: NSRect(x: 0, y: CGFloat(i) * 46, width: list.bounds.width-4, height: 44))
+            row.options = { [weak self] in self?.options?(entry) }
             row.open = { [weak self] in self?.dismiss(); self?.open?(entry) }
             row.restore = { [weak self] point in self?.dismiss(); self?.putBack?(entry, point) }
             list.addSubview(row)

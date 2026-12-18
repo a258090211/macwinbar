@@ -39,7 +39,8 @@ struct InteractionSmoke {
             if case let .task(a) = from, case let .task(b) = to { model.drop(a, on: b, action: action) }
         }
         view.dragEnded = { render() }
-        view.dissolve = { id in model.dissolve(id); render() }
+        var disclosure = 0
+        view.openMembers = { _ in disclosure += 1 }
         view.invoke = { _,_,_ in clicks += 1 }
         render()
         panel.orderFrontRegardless()
@@ -91,8 +92,189 @@ struct InteractionSmoke {
         send(.leftMouseDown, close)
         send(.leftMouseUp, close)
         settle()
-        ensure(model.slots.map(\.members) == [[3],[2],[1]] && clicks == 2, "dissolve only")
-        print("PASS clicks, reorder, hover, release, compact mode, add to group, dissolve")
+        ensure(model.slots.map(\.members) == [[3,2,1]] && clicks == 2 && disclosure == 1, "disclose without dismantling")
+        do {
+            let popover = GroupPanel()
+            let first = model.slots[0].id
+            model.reconcile([1,2,3,4,5])
+            model.form([4,5])
+            let second = model.slots[1].id
+            render()
+            settle()
+            let sample = [UUID(), UUID(), UUID()]
+            let entries = sample.enumerated().map { i, id in
+                GroupEntry(id: id, title: "同名文档 \(i+1)", detail: "测试", image: image, focused: i == 0, minimized: i == 2)
+            }
+            func present(hover: Bool = false) {
+                popover.present(on: panel, id: first, entries: entries, hover: hover)
+                settle()
+            }
+            var command: GroupPanel.Command?
+            popover.handler = { command = $0 }
+            present(hover: true)
+            ensure(popover.isVisible && !popover.isKeyWindow && panel.showingMembers, "hover must not take focus")
+            ensure(popover.frame.minY > panel.frame.maxY, "popover covers bar")
+            present()
+            let controls = descendants(popover.contentView!).compactMap { $0 as? NSButton }
+            let cards = controls.compactMap { $0 as? GroupCard }
+            ensure(cards.count == 3, "missing group cards")
+            ensure(controls.allSatisfy { $0 is GroupCard || $0.isHidden || $0.title == "启用缩略图" },
+                   "unexpected management actions")
+            ensure(cards.allSatisfy { $0.subviews.isEmpty && $0.frame.width > 125 && $0.frame.height > 90 },
+                   "preview space or nested controls")
+            let card = cards[0]
+            let centerRow = card.convert(CGPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
+            func event(_ type: NSEvent.EventType, _ location: CGPoint) {
+                let evt = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                popover.sendEvent(evt)
+            }
+            event(.leftMouseDown, centerRow)
+            event(.leftMouseUp, centerRow)
+            if case .show(let key) = command { ensure(key == sample[0], "wrong row") }
+            else { ensure(false, "member select") }
+            command = nil
+            event(.leftMouseDown, centerRow)
+            let target = popover.convertPoint(fromScreen: panel.convertPoint(toScreen: center(1)))
+            event(.leftMouseDragged, target)
+            settle(0.55)
+            ensure(button(1).preview.count == 3 && popover.isDragging, "missing row merge preview")
+            event(.leftMouseUp, target)
+            if case let .drop(key, dest, action) = command {
+                ensure(key == sample[0] && dest == second && action == .group, "move across groups")
+            } else { ensure(false, "missing member move") }
+            ensure(!view.isDragging && button(1).preview.isEmpty, "stale member preview")
+            command = nil
+            event(.leftMouseDown, centerRow)
+            let outside = CGPoint(x: 90, y: popover.frame.height + 32)
+            event(.leftMouseDragged, outside)
+            event(.leftMouseUp, outside)
+            if case .extract(let key) = command { ensure(key == sample[0], "wrong extraction") }
+            else { ensure(false, "drop out of panel") }
+            command = nil
+            event(.leftMouseDown, centerRow)
+            event(.leftMouseDragged, outside)
+            event(.leftMouseDragged, centerRow)
+            event(.leftMouseUp, centerRow)
+            ensure(command == nil && !popover.isDragging, "return to source cancels extraction")
+            event(.leftMouseDown, centerRow)
+            let nearEdge = CGPoint(x: 90, y: popover.frame.height + 5)
+            event(.leftMouseDragged, nearEdge)
+            event(.leftMouseUp, nearEdge)
+            ensure(command == nil, "tiny overshoot must cancel")
+            let after = cards[2].convert(CGPoint(x: cards[2].bounds.maxX - 14, y: 36), to: nil)
+            event(.leftMouseDown, centerRow)
+            event(.leftMouseDragged, after)
+            event(.leftMouseUp, after)
+            if case let .reorder(a, b, bottom) = command {
+                ensure(a == sample[0] && b == sample[2] && bottom, "wrong reorder")
+            } else { ensure(false, "reorder within list") }
+            command = nil
+            event(.leftMouseDown, centerRow)
+            event(.leftMouseDragged, target)
+            popover.cancelOperation(nil)
+            event(.leftMouseUp, target)
+            ensure(command == nil && !view.isDragging && button(1).preview.isEmpty, "drag cancelled")
+            let originalNumber = popover.windowNumber
+            var undone = 0
+            popover.edited("已移出窗口组") { undone += 1 }
+            popover.refresh(Array(entries.suffix(2)))
+            popover.leave()
+            settle(0.42)
+            ensure(popover.isVisible && popover.windowNumber == originalNumber, "panel closed during edit")
+            let buttons = descendants(popover.contentView!).compactMap { $0 as? NSButton }
+            ensure(buttons.compactMap { $0 as? GroupCard }.map(\.entry.id) == Array(sample.suffix(2)), "stale cards")
+            let undo = buttons.first { $0.title == "撤销" && !$0.isHidden }
+            undo?.performClick(nil)
+            ensure(undone == 1 && undo?.isHidden == true, "in-place undo")
+            popover.refresh(entries)
+            func key(_ code: UInt16) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+                popover.sendEvent(event)
+            }
+            key(124); key(36)
+            if case .show(let key) = command { ensure(key == sample[1], "keyboard selection") }
+            else { ensure(false, "no keyboard selection") }
+            command = nil
+            view.groupDrop = { source, point, _ in
+                guard source.item.id == .task(second), popover.incomingDrag(at: point, overButton: false) else { return nil }
+                return first
+            }
+            var received = 0
+            view.dropped = { from, to, action in
+                if from == .task(second), to == .task(first), action == .group { received += 1 }
+            }
+            let into = panel.convertPoint(fromScreen: popover.convertPoint(toScreen: centerRow))
+            send(.leftMouseDown, center(1))
+            send(.leftMouseDragged, into)
+            ensure(popover.incoming, "drag from taskbar into preview")
+            send(.leftMouseUp, into)
+            popover.endIncomingDrag()
+            ensure(received == 1 && !view.isDragging, "incoming drop not committed exactly once")
+            send(.leftMouseDown, center(1))
+            send(.leftMouseDragged, into)
+            view.cancelDrag()
+            send(.leftMouseUp, into)
+            popover.endIncomingDrag()
+            ensure(received == 1 && !view.isDragging, "cancelled incoming drop")
+            view.groupDrop = nil
+            let many = (0..<19).map { GroupEntry(id: UUID(), title: "文稿 \($0)", detail: "测试", image: image) }
+            popover.refresh(many)
+            settle()
+            let grid = descendants(popover.contentView!).compactMap { $0 as? GroupCard }
+            ensure(grid.count == many.count && popover.frame.maxY <= panel.display.visible.maxY, "large grid sizing")
+            for _ in 0..<9 { key(125) }
+            key(36)
+            if case .show(let key) = command { ensure(key == many.last!.id, "scrollable grid navigation") }
+            else { ensure(false, "large grid keyboard") }
+            key(53)
+            ensure(!popover.isVisible, "Escape closes preview")
+            if CGPreflightScreenCaptureAccess() {
+                // Only ask for our own disposable windows. Use distinct aspect
+                // ratios so a preview matched by title instead of ID would fail.
+                let targets = [CGSize(width: 400, height: 180), CGSize(width: 180, height: 320)].map { size in
+                    let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 90, y: 150), size: size),
+                                          styleMask: [.titled], backing: .buffered, defer: false)
+                    window.title = "同名文稿"
+                    window.orderFrontRegardless()
+                    return window
+                }
+                defer { targets.forEach { $0.orderOut(nil) } }
+                settle()
+                let samples = targets.enumerated().map { i, target in
+                    GroupEntry(id: sample[i], title: target.title, detail: "预览测试", image: image,
+                        thumbnail: ThumbnailSource(id: sample[i], pid: getpid(), number: CGWindowID(target.windowNumber)))
+                }
+                popover.present(on: panel, id: first, entries: samples, hover: true)
+                func previews() -> [GroupCard] {
+                    descendants(popover.contentView!).compactMap { $0 as? GroupCard }
+                }
+                let deadline = Date().addingTimeInterval(3)
+                while Date() < deadline && previews().filter({ $0.preview != nil }).count < 2 { settle() }
+                let frames = previews().compactMap { $0.preview?.size }
+                ensure(frames.count == 2 && frames[0].width > frames[0].height && frames[1].width < frames[1].height,
+                       "same-title previews mismatched")
+                popover.refresh(Array(samples.reversed()))
+                ensure(previews().compactMap { $0.preview?.size } == Array(frames.reversed()), "stale preview after reorder")
+                var mismatch = samples[0]
+                mismatch.thumbnail = ThumbnailSource(id: mismatch.id, pid: 0, number: CGWindowID(targets[0].windowNumber))
+                popover.refresh([mismatch, samples[1]])
+                settle(0.18)
+                ensure(previews().first?.preview == nil, "wrong-process thumbnail")
+                popover.dismiss()
+                ensure(previews().isEmpty, "previews retained after dismissal")
+                print("PASS isolated same-title snapshots, reorder, mismatched PID rejection and dismissal")
+            }
+            ensure(!panel.showingMembers, "autohide released")
+            model.dissolve(first)
+            model.dissolve(second)
+            model.reconcile([1,2,3])
+            render()
+            print("PASS clicks, dwell, compact group disclosure, thumbnail grid, selection, drag in/out, transfer, reorder, undo, scroll and Esc")
+        }
         let entries = launcher.applications(running: []).filter { $0.url.path.hasPrefix("/System/Applications/") }
         store.set(entries.prefix(3).map { $0.url.path }, forKey: "launchpadFavorites")
         pad.toggle(from: panel, button: view, entries: entries)

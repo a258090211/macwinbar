@@ -15,6 +15,8 @@ struct BarItem: Equatable {
     var active = false
     var minimized = false
     var members: [NSImage] = []
+    var partiallyMinimized = false
+    var canJoinGroup = true
     var windowKeys: String? = nil
     var caption: WindowCaption = .original
     var badge: String? = nil
@@ -63,7 +65,7 @@ struct BarItem: Equatable {
     }
 
     func canGroup(with other: BarItem) -> Bool {
-        if case .task = id, case .task = other.id { return true }
+        if case .task = id, case .task = other.id { return canJoinGroup && other.canJoinGroup }
         return false
     }
 
@@ -128,7 +130,7 @@ final class BarButton: NSButton {
         didSet {
             guard item != oldValue else { return }
             if oldValue.windowKeys != item.windowKeys { setAccessibilityIdentifier(item.windowKeys) }
-            if oldValue.toolTip != item.toolTip { toolTip = item.toolTip }
+            if oldValue.toolTip != item.toolTip || oldValue.isFolder != item.isFolder { toolTip = item.isFolder ? nil : item.toolTip }
             if oldValue.label != item.label {
                 setAccessibilityLabel(item.label)
             }
@@ -140,10 +142,10 @@ final class BarButton: NSButton {
     var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
     private var tracking: NSTrackingArea?
     private var start: CGPoint?
-    private var closePressed = false
+    private var disclosurePressed = false
     private var bar: TaskbarView? { superview as? TaskbarView }
     private var radius: CGFloat { compact ? 4 : 5 }
-    private var closeRect: CGRect {
+    private var disclosureRect: CGRect {
         let size: CGFloat = compact ? 14 : 18
         return CGRect(x: bounds.width - size, y: isFlipped ? 0 : bounds.height - size, width: size, height: size)
     }
@@ -157,7 +159,7 @@ final class BarButton: NSButton {
         refusesFirstResponder = true
         setAccessibilityLabel(item.label)
         setAccessibilityIdentifier(item.windowKeys)
-        toolTip = item.toolTip
+        toolTip = item.isFolder ? nil : item.toolTip
         target = self
         action = #selector(clicked)
     }
@@ -174,20 +176,28 @@ final class BarButton: NSButton {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        if item.isFolder, bar?.isDragging == false { bar?.hoverGroup?(self, true) }
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        if item.isFolder { bar?.hoverGroup?(self, false) }
+    }
     override func rightMouseDown(with event: NSEvent) { bar?.invoke?(item.id, self, true) }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { rightMouseDown(with: event); return }
         guard item.buttonID.draggable else { super.mouseDown(with: event); return }
+        _ = bar?.consumeCancelledDrag()
+        bar?.pressBegan?(self)
         start = event.locationInWindow
-        closePressed = item.isFolder && closeRect.contains(convert(event.locationInWindow, from: nil))
+        disclosurePressed = item.isFolder && disclosureRect.contains(convert(event.locationInWindow, from: nil))
         isHighlighted = true
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start, let bar, !closePressed else { return }
+        guard let start, let bar, !disclosurePressed else { return }
         let point = event.locationInWindow
         if !bar.isDragging && hypot(point.x - start.x, point.y - start.y) < 5 { return }
         bar.drag(self, to: bar.convert(point, from: nil))
@@ -202,9 +212,10 @@ final class BarButton: NSButton {
             bar.finishDrag(self, at: bar.convert(event.locationInWindow, from: nil))
             return
         }
+        if bar.consumeCancelledDrag() { return }
         let point = convert(event.locationInWindow, from: nil)
-        if closePressed {
-            if closeRect.contains(point), case let .task(id) = item.id { bar.dissolve?(id) }
+        if disclosurePressed {
+            if disclosureRect.contains(point), item.isFolder { bar.openMembers?(self) }
         } else if bounds.contains(point) { clicked() }
     }
 
@@ -363,12 +374,17 @@ final class BarButton: NSButton {
             fill(NSRect(x: floor(bounds.midX - w/2), y: isFlipped ? bounds.height - h : 0, width: w, height: h),
                  h/2, ink.withAlphaComponent(Glass.accessible ? 1 : (dark ? 0.57 : 0.50)))
         }
+        if item.isFolder && item.partiallyMinimized && !merging {
+            let rect = CGRect(x: 2, y: isFlipped ? bounds.height - 12 : 2, width: 11, height: 10)
+            fill(rect, 4, .controlAccentColor)
+            symbol("minus", rect, .white, 8)
+        }
         if item.isFolder && hovered {
             let badge = compact
                 ? CGRect(x: bounds.width - 14, y: isFlipped ? 0 : bounds.height - 14, width: 14, height: 14)
-                : closeRect.insetBy(dx: 1, dy: 1)
+                : disclosureRect.insetBy(dx: 1, dy: 1)
             fill(badge, 3, NSColor(white: 0.12, alpha: 0.96))
-            symbol("xmark", badge, .white, compact ? 7 : 9)
+            symbol("chevron.up", badge, .white, compact ? 7 : 9)
         }
     }
 

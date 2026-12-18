@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let index = WindowIndex()
     private let actions = WindowActions()
     private let launcher = Launcher()
+    private lazy var split = SplitController(index: index, actions: actions, launcher: launcher)
+    private var edgeSplit = !UserDefaults.standard.bool(forKey: "disableEdgeSplit")
     private let dock = DockMode()
     private let updates = AppUpdates()
     private let badges = DockBadges()
@@ -19,18 +21,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var avoidMaximized = UserDefaults.standard.bool(forKey: "avoidMaximized")
     private var avoidanceCheck: DispatchWorkItem?
     private var appearanceObserver: NSObjectProtocol?
-    private var pending = [UUID: UUID]()
-    private var reopening = [UUID: UUID]()
+    private var pending: (ticket: UUID, slot: UUID, command: GroupCommand)?
+    private var rememberedOrder: [UUID: [UUID]] = [:]
+    private let members = GroupPanel()
+    private let notice = GroupNotice()
+    private var hoverTimer: Timer?
+    private var undoEdit: (order: WindowOrder<UUID>, deadline: TimeInterval)?
+    private var updateEnvironment = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("WINDOWBAR_") }
+    private var resumedPairs: [[UUID]] = []
+    private var legacy = Set<UUID>()
+    private var legacyHidden = Set<UUID>()
+    private var dragSnapshot: [UUID: [UUID]]?
     private lazy var launchpad = Launchpad(launcher: launcher)
     private var order = WindowOrder<UUID>()
     // The updater can pass the order of still-live AX windows without persisting document titles.
     private var handoff = ProcessInfo.processInfo.environment["WINDOWBAR_LIVE_ORDER"].map {
         $0.split(separator: ";").map { $0.split(separator: ",").map(String.init) }
     }
-    private let launchTime = ProcessInfo.processInfo.systemUptime
+    private var launchTime = ProcessInfo.processInfo.systemUptime
+    private var lastTrustedKeys: [UUID: String] = [:]
     private var compact = UserDefaults.standard.bool(forKey: "compactBar")
     private var fastSwitching = !UserDefaults.standard.bool(forKey: "useNativeMinimize")
-    private var usedGroups = false
     private var panels: [TaskbarPanel] = []
     private var status: NSStatusItem!
     private var refreshTimer: Timer?
@@ -53,6 +64,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launcher.preload()
+        members.handler = { [weak self] command in self?.handleMember(command) }
+        members.closed = { [weak self] in self?.scheduleRender() }
+        split.targets = { [weak self] ids in self?.targets(ids) ?? [] }
+        split.group = { [weak self] key in
+            guard let slot = self?.order.containing(key), slot.isGroup else { return nil }
+            return slot.id
+        }
+        split.join = { [weak self] left, right in
+            guard let self, let a = self.order.containing(left), let b = self.order.containing(right),
+                  !a.isGroup, !b.isGroup else { return }
+            self.drop(b.id, on: a.id, action: .group)
+            self.scheduleRender()
+        }
         actions.setFastSwitching(fastSwitching)
         actions.setPreciseFocus(preciseFocus)
         badges.changed = { [weak self] in self?.scheduleRender() }
@@ -79,7 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return }
                     self.index.reconcile()
                     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                        if note.name == NSWorkspace.didUnhideApplicationNotification { self.actions.didUnhide(app) }
                         self.index.refresh(pid: app.processIdentifier)
                     }
                     self.scheduleRender()
@@ -88,7 +111,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification] {
             tokens.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.rescan() }
+                MainActor.assumeIsolated {
+                    self?.cancelPresentations()
+                    self?.split.cancelGesture()
+                    self?.rescan()
+                }
             })
         }
         NotificationCenter.default.addObserver(self, selector: #selector(updateDisplays),
@@ -144,15 +171,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
         }
         avoidanceCheck?.cancel()
-        if usedGroups || avoidMaximized {
+        actions.cancelSelection()
+        if avoidMaximized || groupChanges > 0 {
             actions.restoreAvoidance()
-            actions.restoreGroupWindows { sender.reply(toApplicationShouldTerminate: true) }
+            actions.drain { sender.reply(toApplicationShouldTerminate: true) }
             return .terminateLater
         }
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelPresentations()
+        split.stop()
         refreshTimer?.invalidate()
         minuteTimer?.invalidate()
         labelTimer?.invalidate()
@@ -208,18 +238,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard force || displays != panels.map(\.display) else { return }
         let old = panels
         if !old.isEmpty { launchpad.dismiss(); drawer.dismiss() }
-        for panel in old {
-            if panel.activeGroup != nil && !displays.contains(where: { $0.screenID == panel.display.screenID }) {
-                endGroup(on: panel)
-            }
-        }
+        if !old.isEmpty { cancelPresentations() }
         panels = displays.map { display in
             let panel = TaskbarPanel.make(display: display)
             panel.strip.updateAvailable = updates.pendingVersion != nil
-            if let same = old.first(where: { $0.display.screenID == display.screenID }) {
-                panel.scope = same.scope
-                panel.activeGroup = same.activeGroup
-            }
             panel.strip.dropURL = { [weak self] url, inDrawer in
                 self?.launcher.accept(url, inDrawer: inDrawer) == true
             }
@@ -234,13 +256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let panel else { return }
                 self?.invoke(id, at: sender, panel: panel, right: right)
             }
-            panel.strip.dropped = { [weak self, weak panel] from, to, action in
-                guard let self, let panel else { return }
+            panel.strip.dropped = { [weak self] from, to, action in
+                guard let self else { return }
                 self.handoff = nil
                 switch (from, to) {
                 case let (.task(source), .task(target)):
-                    if action == .group, panel.activeGroup == source { panel.activeGroup = target }
-                    self.order.drop(source, on: target, action: action)
+                    self.drop(source, on: target, action: action)
                 case let (.task(id), .drawer):
                     if let slot = self.order.slot(id), !slot.isGroup,
                        let window = self.index.windows.first(where: { slot.members.contains($0.id) }),
@@ -253,8 +274,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: break
                 }
             }
-            panel.strip.dissolve = { [weak self] id in self?.dissolve(id) }
+            panel.strip.hoverGroup = { [weak self, weak panel] button, entered in
+                guard let panel else { return }
+                self?.hover(button, entered: entered, on: panel)
+            }
+            panel.strip.openMembers = { [weak self, weak panel] button in
+                guard let panel, case .task(let id) = button.item.id else { return }
+                self?.openMembers(id, on: panel)
+            }
+            panel.strip.pressBegan = { [weak self, weak panel] source in
+                guard let self else { return }
+                self.hoverTimer?.invalidate()
+                if self.members.host === panel, case .task = source.item.id {
+                    self.members.keepOpen()
+                } else { self.members.dismiss() }
+            }
+            panel.strip.groupDrop = { [weak self, weak panel] source, point, target in
+                guard let self, let panel else { return nil }
+                if let target, target.item.isFolder, case .task(let id) = target.item.id {
+                    if self.members.host !== panel || self.members.anchor != id {
+                        self.openMembers(id, on: panel, hover: true)
+                    }
+                } else if target != nil || source.item.id == .task(self.members.anchor) {
+                    self.members.dismiss()
+                    return nil
+                }
+                guard self.members.host === panel, let group = panel.strip.button(for: self.members.anchor),
+                      source.item.canGroup(with: group.item), group !== source else { return nil }
+                return self.members.incomingDrag(at: point, overButton: target === group) ? self.members.anchor : nil
+            }
+            panel.strip.dragBegan = { [weak self] in
+                guard let self else { return }
+                self.dragSnapshot = Dictionary(uniqueKeysWithValues: self.order.slots.map { ($0.id, $0.members) })
+            }
+            panel.strip.groupPreview = { [weak self, weak panel] text in
+                guard let panel else { return }
+                if let text { self?.notice.present(text, on: panel, preview: true) }
+                else { self?.notice.dismiss() }
+            }
             panel.strip.dragEnded = { [weak self, weak panel] in
+                self?.dragSnapshot = nil
+                if self?.members.host === panel { self?.members.endIncomingDrag() }
                 panel?.updatePresence()
                 self?.scheduleRender()
             }
@@ -276,23 +336,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func render() {
-        // The temporary AXHidden state during a swap must not dim both task buttons.
-        guard groupChanges == 0 else { return }
         let displays = panels.map(\.display)
         let pins = launcher.visiblePins.map {
             BarItem(id: .pin($0), title: launcher.name($0), icon: launcher.icon($0), badge: badges.badge(for: [$0]))
         }
         let windows = index.windows
-        order.reconcile(windows.map(\.id))
-        if let handoff, !panels.contains(where: { $0.strip.isDragging }) {
-            let keys = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, "\($0.pid)-\(CFHash($0.element))") })
+        if index.trusted {
+            order.reconcile(windows.map(\.id))
+            lastTrustedKeys = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, "\($0.pid)-\(CFHash($0.element))") })
+        } else {
+            if !lastTrustedKeys.isEmpty {
+                handoff = order.slots.map { $0.members.compactMap { lastTrustedKeys[$0] } }
+                lastTrustedKeys.removeAll()
+                launchTime = ProcessInfo.processInfo.systemUptime
+            }
+            members.dismiss()
+            actions.cancelSelection()
+        }
+        rememberedOrder = rememberedOrder.filter { order.slot($0.key)?.isGroup == true }
+        if index.trusted, let handoff, !panels.contains(where: { $0.strip.isDragging }) {
+            let keys = lastTrustedKeys
             let timedOut = ProcessInfo.processInfo.systemUptime - launchTime >= 5
             if order.resume(handoff, tokens: keys, allowMissing: timedOut) {
                 self.handoff = nil
-                resumeWorkspace(keys)
+                let env = self.updateEnvironment
+                self.updateEnvironment = [:]
+                if let raw = env["WINDOWBAR_LIVE_PAIRS"] {
+                    let lookup = Dictionary(grouping: keys.keys, by: { keys[$0]! })
+                    resumedPairs = raw.split(separator: ";").compactMap { token in
+                        let pair = token.split(separator: ",").map(String.init)
+                        guard pair.count == 2, pair.allSatisfy({ lookup[$0]?.count == 1 }) else { return nil }
+                        return pair.compactMap { lookup[$0]?.first }
+                    }
+                }
+                let hidden = Set((env["WINDOWBAR_AUTO_HIDDEN"] ?? "").split(separator: ",").map(String.init))
+                let mini = Set((env["WINDOWBAR_AUTO_MINIMIZED"] ?? "").split(separator: ",").map(String.init))
+                legacyHidden = Set(keys.compactMap { hidden.contains($0.value) ? $0.key : nil })
+                legacy = legacyHidden.union(keys.compactMap { mini.contains($0.value) ? $0.key : nil })
             }
         }
         let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        legacy = legacy.filter { id in
+            guard let w = windows.first(where: { $0.id == id }) else { return false }
+            return legacyHidden.contains(id) ? apps[w.pid]?.isHidden == true : w.minimized
+        }
         let titles = TaskTitle.distinct(windows.map { window in
             let title = window.title.isEmpty ? apps[window.pid]?.localizedName ?? "应用" : window.title
             return TaskTitle(pid: window.pid, title: title)
@@ -319,7 +406,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.discardClosed(keeping: windows)
         let entries = Dictionary(uniqueKeysWithValues: zip(windows, titles).map { ($0.id, ($0, $1)) })
         for (i, panel) in panels.enumerated() {
-            if let id = panel.activeGroup, localSlot(id, on: panel)?.isGroup != true { endGroup(on: panel) }
             panel.drawerBadge = badges.badge(for: launcher.drawer)
             let tasks: [BarItem]
             if index.trusted {
@@ -335,23 +421,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         apps[window.pid]?.bundleURL.map(launcher.icon) ?? NSImage(named: NSImage.applicationIconName)!
                     }
                     let identifier = members.map { "\($0.0.pid)-\(CFHash($0.0.element))" }.joined(separator: ",")
-                    let active = members.contains { $0.0.element == focus && !$0.0.minimized }
+                    let active = members.contains { $0.0.element == focus && !$0.0.minimized && apps[$0.0.pid]?.isHidden == false }
                     let minimized = members.allSatisfy { $0.0.minimized || apps[$0.0.pid]?.isHidden == true }
                     let name = apps[first.pid]?.localizedName ?? "应用"
-                    if members.count > 1 {
-                        let labels = members.map { $0.1 }
-                        let hint = ["窗口组 · \(labels.count) 个窗口"] + labels + ["右上角 × 拆散窗口组"]
+                    if slot.isGroup {
+                        let all = slot.members.compactMap { entries[$0] }
+                        let labels = all.map { $0.1 }
+                        let images = all.map { entry in
+                            apps[entry.0.pid]?.bundleURL.map(launcher.icon) ?? NSImage(named: NSImage.applicationIconName)!
+                        }
+                        let count = members.filter { $0.0.minimized || apps[$0.0.pid]?.isHidden == true }.count
+                        let linked = slot.members.contains(where: split.isLinked) ? " · 分屏联动" : ""
+                        let hint = ["窗口组 · 共 \(labels.count) 扇，本屏 \(members.count) 扇，已收起 \(count) 扇" + linked] + labels + ["悬停预览，拖动调整成员"]
                         let names = members.map { apps[$0.0.pid]?.localizedName ?? $0.1 }
                         let shortName = Set(names).count == 1 ? "\(names[0]) × \(members.count)" :
                             names.prefix(2).joined(separator: " + ") + (members.count > 2 ? " 等" : "")
                         return BarItem(id: .task(slot.id), title: shortName, icon: icons.first,
                                        help: hint.joined(separator: "\n"), active: active && !minimized, minimized: minimized,
-                                       members: icons, windowKeys: identifier, badge: badge, applications: urls)
+                                       members: images, partiallyMinimized: count > 0 && !minimized,
+                                       canJoinGroup: all.count == slot.members.count, windowKeys: identifier,
+                                       badge: badge, applications: urls)
                     }
                     return BarItem(id: .task(slot.id), title: title, icon: icons.first,
                                    help: name == title ? title : "\(name)\n\(title)", active: active && !minimized,
-                                   minimized: minimized, windowKeys: identifier,
-                                   caption: captions[first.id] ?? .icon, badge: badge, applications: urls)
+                                   minimized: minimized, canJoinGroup: first.available && !first.fullScreen,
+                                   windowKeys: identifier, caption: captions[first.id] ?? .icon, badge: badge, applications: urls)
                 }
             } else {
                 tasks = index.apps.filter { app in
@@ -365,26 +459,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock, compact: compact)
         }
-    }
-
-    private func resumeWorkspace(_ keys: [UUID: String]) {
-        // A live update identifies only the windows that the old instance restored
-        // on quit. A normal launch never adopts a user's hidden or minimized windows.
-        let env = ProcessInfo.processInfo.environment
-        guard let anchor = env["WINDOWBAR_ACTIVE_GROUP"], let saved = env["WINDOWBAR_AUTO_HIDDEN"],
-              let slot = order.slots.first(where: { $0.isGroup && $0.members.first.flatMap { keys[$0] } == anchor }),
-              let lead = targets(slot.members).first else { return }
-        let ids = Set(saved.split(separator: ",").map(String.init))
-        let owners = targets(keys.compactMap { ids.contains($0.value) ? $0.key : nil }).map(\.app)
-        let minimizedIDs = Set((env["WINDOWBAR_AUTO_MINIMIZED"] ?? "").split(separator: ",").map(String.init))
-        let minimized = targets(keys.compactMap { minimizedIDs.contains($0.value) ? $0.key : nil })
-        guard !owners.isEmpty || !minimized.isEmpty else { return }
-        let screen = Display.owner(of: lead.window.frame, among: panels.map(\.display))
-        guard panels.indices.contains(screen) else { return }
-        let panel = panels[screen]
-        panel.activeGroup = slot.id
-        usedGroups = true
-        actions.resumeHidden(owners, minimized: minimized, scope: panel.scope)
+        refreshMembers()
+        split.update(panels: panels, enabled: index.trusted && !hidden, edgeEnabled: edgeSplit)
+        for pair in resumedPairs where split.resumePair(pair) { scheduleRender() }
+        resumedPairs.removeAll()
     }
 
     private func targets(_ elements: [UUID]) -> [WindowTarget] {
@@ -392,8 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return elements.compactMap { element in
             guard let window = windows[element], window.available, let app = index.apps.first(where: { $0.processIdentifier == window.pid })
             else { return nil }
-            let group = order.slots.first { $0.isGroup && $0.members.contains(element) }
-            return WindowTarget(window: window, app: app, groupID: group?.id)
+            return WindowTarget(window: window, app: app)
         }
     }
 
@@ -410,130 +487,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return slot.members.isEmpty ? nil : slot
     }
 
-    private func activate(_ slot: WindowOrder<UUID>.Slot, on panel: TaskbarPanel) {
-        if reopenWithdrawn(in: slot, on: panel) { return }
-        let members = targets(slot.members)
-        guard members.count == slot.members.count else { return }
-        let displays = panels.map(\.display)
-        let screen = panels.firstIndex(of: panel) ?? 0
-        let others = targets(index.windows.filter {
-            Display.owner(of: $0.frame, among: displays) == screen && !slot.members.contains($0.id)
-        }.map(\.id))
-        usedGroups = true
-        let previous = panel.activeGroup
-        panel.activeGroup = slot.id
-        panel.strip.showSelection(.task(slot.id))
-        let request = UUID()
-        pending[panel.scope] = request
-        groupChanges += 1
-        actions.selectGroup(members, others: others, scope: panel.scope) { [weak self, weak panel] success in
-            if let panel, self?.pending[panel.scope] == request { self?.pending[panel.scope] = nil }
-            if !success {
-                if panel?.activeGroup == slot.id { panel?.activeGroup = previous }
-                NSSound.beep()
-            }
-            self?.finishGroupChange()
-        }
-    }
-
-    // Opening a resident app through Launch Services sends it a reopen event.
-    // If it belongs to a workspace, wait for a real AX window before switching
-    // the rest of the group. A newer click cancels this deferred selection.
-    private func reopenWithdrawn(in slot: WindowOrder<UUID>.Slot, on panel: TaskbarPanel) -> Bool {
-        guard let window = index.windows.first(where: { slot.members.contains($0.id) && $0.reopenApplication }),
-              let app = index.apps.first(where: { $0.processIdentifier == window.pid }),
-              !app.isTerminated, let url = app.bundleURL else { return false }
-        launcher.open(url)
-        let request = UUID()
-        reopening[panel.scope] = request
-        func check(_ attempt: Int) {
-            guard reopening[panel.scope] == request else { return }
-            guard !app.isTerminated, let current = localSlot(slot.id, on: panel), current.members == slot.members else {
-                reopening[panel.scope] = nil
-                return
-            }
-            let members = targets(current.members)
-            if members.count == current.members.count, let target = members.first {
-                reopening[panel.scope] = nil
-                if current.isGroup { activate(current, on: panel) }
-                else { showSingle(target, on: panel, toggle: false) }
-                return
-            }
-            guard attempt < 10 else { reopening[panel.scope] = nil; return }
-            index.refresh(pid: window.pid)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { check(attempt + 1) }
-        }
-        check(0)
-        return true
-    }
-
-    private func showSingle(_ target: WindowTarget, on panel: TaskbarPanel, toggle: Bool) {
-        if let active = panel.activeGroup, let group = localSlot(active, on: panel),
-           !toggle || index.focused != target.window.element {
-            groupChanges += 1
-            actions.selectGroup([target], others: targets(group.members), scope: panel.scope) {
-                [weak self] _ in self?.finishGroupChange()
-            }
-        } else { perform(toggle ? .toggle : .show, target.window) }
-    }
-
-    private func finishGroupChange() {
-        groupChanges -= 1
-        scheduleRender()
-        refreshAfterGroupChange()
-    }
-
-    private func refreshAfterGroupChange() {
-        index.reconcile(rescan: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.index.reconcile(rescan: true) }
-    }
-
-    private func endGroup(on panel: TaskbarPanel) {
-        panel.activeGroup = nil
-        actions.restoreGroupWindows(scope: panel.scope) { [weak self] in self?.refreshAfterGroupChange() }
-    }
-
-    private func dissolve(_ id: UUID) {
-        order.dissolve(id)
-        scheduleRender()
-    }
-
-    private func minimizeGroup(_ members: [WindowTarget], on panel: TaskbarPanel) {
-        actions.minimizeGroup(members, scope: panel.scope) { [weak self] success in
-            if !success { NSSound.beep() }
-            self?.refreshAfterGroupChange()
-        }
-    }
-
-    private func groupMenu(_ slot: WindowOrder<UUID>.Slot, on panel: TaskbarPanel) -> NSMenu {
-        let menu = NSMenu()
-        let members = targets(slot.members)
-        menu.command("显示整组", symbol: "square.stack.3d.up") { [weak self] in self?.activate(slot, on: panel) }
-        menu.command(fastSwitching ? "收起整组" : "最小化整组", symbol: "minus") { [weak self] in
-            self?.minimizeGroup(members, on: panel)
-        }
-        menu.addItem(.separator())
-        for member in members {
-            let title = member.window.title.isEmpty ? member.app.localizedName ?? "窗口" : member.window.title
-            menu.command(title, icon: member.app.icon) { [weak self] in
-                self?.perform(.show, member.window)
-            }
-        }
-        let paths = Set(index.windows.filter { slot.members.contains($0.id) }.compactMap { window in
-            index.apps.first { $0.processIdentifier == window.pid }?.bundleURL?.path
-        })
-        for url in launcher.visiblePins where paths.contains(url.path) {
-            menu.command("取消固定「" + launcher.name(url) + "」", symbol: "pin.slash") { [weak self] in
-                self?.launcher.toggle(url)
-            }
-        }
-        menu.addItem(.separator())
-        menu.command("拆散窗口组", symbol: "rectangle.split.2x1") { [weak self] in self?.dissolve(slot.id) }
-        return menu
-    }
-
     private func invoke(_ id: BarItem.ID, at button: NSView, panel: TaskbarPanel, right: Bool) {
-        reopening[panel.scope] = nil
+        split.cancelGesture()
+        hoverTimer?.invalidate()
+        members.dismiss()
         if id != .launcher, launchpad.isVisible { launchpad.dismiss() }
         if id != .drawer, drawer.isVisible { drawer.dismiss() }
         switch id {
@@ -564,20 +521,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { launcher.open(url) }
         case .task(let id):
             guard let slot = localSlot(id, on: panel) else { return }
-            if slot.isGroup {
-                let members = targets(slot.members)
+            if order.slot(id)?.isGroup == true {
                 if right { groupMenu(slot, on: panel).above(button) }
-                else if members.count == slot.members.count, pending[panel.scope] == nil, panel.activeGroup == id, let focused = index.focused, members.contains(where: { $0.window.element == focused }),
-                        members.allSatisfy({ !$0.window.minimized && !$0.app.isHidden }) {
-                    minimizeGroup(members, on: panel)
-                } else { activate(slot, on: panel) }
+                else { runGroup(id, on: panel, command: .toggle) }
             } else if let target = targets(slot.members).first {
                 if right { windowMenu(target.window, on: panel.display).above(button) }
-                else { showSingle(target, on: panel, toggle: true) }
+                else { perform(.toggle, target.window) }
             } else if let window = index.windows.first(where: { slot.members.contains($0.id) }) {
                 if right, let url = index.apps.first(where: { $0.processIdentifier == window.pid })?.bundleURL {
                     appMenu(url).above(button)
-                } else if !reopenWithdrawn(in: slot, on: panel) { index.refresh(pid: window.pid) }
+                } else { showMember(window.id) }
             }
         case .overflow:
             let menu = NSMenu()
@@ -588,6 +541,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 option.state = item.active ? .on : .off
                 option.toolTip = item.label
+                if case .task(let id) = item.id, let slot = localSlot(id, on: panel) {
+                    if item.isFolder { option.submenu = groupMenu(slot, on: panel) }
+                    else if right, let window = targets(slot.members).first?.window {
+                        option.submenu = windowMenu(window, on: panel.display)
+                    }
+                }
             }
             menu.above(button)
         }
@@ -617,6 +576,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         drawer.choose = { [weak self] in self?.launcher.choosePin(inDrawer: true) }
+        drawer.options = { [weak self] entry in
+            guard let self, case .task(let source) = entry.task,
+                  let slot = self.order.slot(source), !slot.isGroup, let id = slot.members.first else { return nil }
+            return self.drawerWindowMenu(id)
+        }
         drawer.open = { [weak self] entry in
             guard let self else { return }
             if case .task(let id) = entry.task {
@@ -630,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.launcher.store(entry.url, inDrawer: false)
             if let point, case .task(let source) = entry.task,
                let (target, action) = self.panels.compactMap({ $0.strip.nearestTask(to: point) }).first {
-                self.order.drop(source, on: target, action: action)
+                self.drop(source, on: target, action: action)
             } else if point != nil, entry.task == nil, !self.launcher.isPinned(entry.url) {
                 self.launcher.toggle(entry.url)
             }
@@ -719,8 +683,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func perform(_ command: WindowCommand, _ window: TrackedWindow) {
         guard let app = index.apps.first(where: { $0.processIdentifier == window.pid }) else { return }
+        members.dismiss()
+        drawer.dismiss()
+        pending = nil
+        if app.isHidden {
+            switch command {
+            case .show, .toggle:
+                guard mayReveal([window.id]) else { return }
+            default: break
+            }
+        }
         actions.perform(command, on: window, app: app) { [weak self] success in
             if !success { NSSound.beep() }
+            if success {
+                switch command {
+                case .arrange, .transfer, .restore: self?.split.removePair(containing: window.id)
+                default: break
+                }
+            }
             self?.index.refresh(pid: window.pid)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
                 self?.index.refresh(pid: window.pid)
@@ -759,6 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !window.minimized && !window.fullScreen && app?.isHidden != true {
             add("最小化", "minus", .minimize)
             menu.addItem(.separator())
+            split.addCommands(to: menu, for: [window.id], on: display)
             let symbols = ["rectangle.lefthalf.filled", "rectangle.righthalf.filled", "arrow.up.left.and.arrow.down.right", "scope"]
             for (action, symbol) in zip(Placement.allCases, symbols) {
                 add(action.rawValue, symbol, .arrange(action, display))
@@ -811,17 +792,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.refreshAvoidance()
         }.state = compact ? .on : .off
         addPreferences(to: menu)
-        menu.command("快速收起（减少动画）") { [weak self] in
+        menu.command("拖到屏幕边缘分屏") { [weak self] in
+            guard let self else { return }
+            self.edgeSplit.toggle()
+            UserDefaults.standard.set(!self.edgeSplit, forKey: "disableEdgeSplit")
+            self.scheduleRender()
+        }.state = edgeSplit ? .on : .off
+        menu.command("快速收起（多应用并行）") { [weak self] in
             guard let self else { return }
             self.fastSwitching.toggle()
             UserDefaults.standard.set(!self.fastSwitching, forKey: "useNativeMinimize")
             self.actions.setFastSwitching(self.fastSwitching)
         }.state = fastSwitching ? .on : .off
-        if panels.contains(where: { $0.activeGroup != nil }) {
-            menu.command("恢复自动收起的窗口", symbol: "arrow.uturn.backward") { [weak self] in
-                guard let self else { return }
-                for panel in self.panels where panel.activeGroup != nil { self.endGroup(on: panel) }
+        if !legacy.isEmpty {
+            menu.command("显示旧版自动收起的窗口（\(legacy.count) 扇）", symbol: "arrow.uturn.backward") { [weak self] in
+                guard let self, self.mayReveal(self.legacy) else { return }
+                let targets = self.targets(Array(self.legacy))
+                self.actions.group(.show, members: targets) { [weak self] result in
+                    self?.legacy.formIntersection(result.failed)
+                    self?.index.reconcile(rescan: true)
+                }
             }
+        }
+        if let undoEdit, undoEdit.deadline > ProcessInfo.processInfo.systemUptime {
+            menu.command("撤销窗口组编辑", symbol: "arrow.uturn.backward") { [weak self] in self?.undoGrouping() }
         }
         menu.command("自动隐藏任务栏") { [weak self] in
             guard let self else { return }
@@ -842,7 +836,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setHidden(_ value: Bool) {
         hidden = value
-        if value { launchpad.dismiss(); drawer.dismiss() }
+        split.update(panels: panels, enabled: index.trusted && !value, edgeEnabled: edgeSplit)
+        if value { launchpad.dismiss(); drawer.dismiss(); cancelPresentations() }
         refreshAvoidance()
         for panel in panels {
             if value { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
@@ -882,5 +877,273 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         updateDisplays()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.updateDisplays() }
+    }
+}
+
+// MARK: - Window groups
+private extension AppDelegate {
+    typealias Slot = WindowOrder<UUID>.Slot
+
+    func cancelPresentations() {
+        hoverTimer?.invalidate()
+        members.dismiss()
+        notice.dismiss()
+        panels.forEach { $0.strip.cancelDrag() }
+        actions.cancelSelection()
+        pending = nil
+    }
+
+    func host(for key: UUID) -> TaskbarPanel? {
+        guard let window = index.windows.first(where: { $0.id == key }), !panels.isEmpty else { return nil }
+        return panels[Display.owner(of: window.frame, among: panels.map(\.display))]
+    }
+
+    /// A user may have hidden an entire app with Command-H. AppKit cannot
+    /// reveal an individual non-minimized document of a hidden app in isolation.
+    func mayReveal(_ ids: Set<UUID>) -> Bool {
+        let affected = Set(targets(Array(ids)).filter { $0.app.isHidden }.map { $0.window.pid })
+        guard !affected.isEmpty else { return true }
+        let siblings = index.windows.filter { !ids.contains($0.id) && affected.contains($0.pid) && !$0.minimized }
+        guard !siblings.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "同时显示已隐藏应用的其他窗口？"
+        alert.informativeText = "macOS 会一同显示该应用的另外 \(siblings.count) 扇窗口。已经最小化的窗口保持最小化。"
+        alert.addButton(withTitle: "显示")
+        alert.addButton(withTitle: "取消")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func runGroup(_ id: UUID, on panel: TaskbarPanel, command: GroupCommand) {
+        members.dismiss()
+        guard index.trusted, order.slot(id)?.isGroup == true,
+              let slot = localSlot(id, on: panel) else { return }
+        if let pending, pending.slot == id && pending.command == command { return }
+        let spaces = WindowServer.CurrentSpaces()
+        let local = slot.members.filter { key in
+            guard let w = index.windows.first(where: { $0.id == key }) else { return false }
+            return !w.fullScreen && spaces.contains(w.number) != false
+        }
+        let last = split.preferredMember(in: local)
+        var keys = (rememberedOrder[id] ?? []).filter(local.contains)
+        keys += local.filter { !keys.contains($0) }
+        if let last { keys.removeAll { $0 == last }; keys.insert(last, at: 0) }
+        let batch = targets(keys)
+        guard !batch.isEmpty else {
+            notice.present("本屏没有可操作的成员，请从列表中选择窗口", on: panel)
+            return
+        }
+        guard command == .minimize || mayReveal(Set(keys)) else { return }
+        let ticket = UUID()
+        pending = (ticket, id, command)
+        groupChanges += 1
+        actions.group(command, members: batch, complete: batch.count == keys.count) { [weak self, weak panel] result in
+            guard let self else { return }
+            self.groupChanges -= 1
+            self.scheduleRender()
+            let pids = Set(batch.map { $0.window.pid })
+            pids.forEach { self.index.refresh(pid: $0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
+                pids.forEach { self?.index.refresh(pid: $0) }
+            }
+            guard self.pending?.ticket == ticket else { return }
+            self.pending = nil
+            guard !result.cancelled, let panel else { return }
+            if !result.stacking.isEmpty { self.rememberedOrder[id] = result.stacking }
+            let missing = keys.count - batch.count + result.failed.count
+            if missing > 0 {
+                self.notice.present("\(missing) 扇窗口暂不可操作，请在成员列表中查看", on: panel)
+            }
+        }
+    }
+
+    func showMember(_ id: UUID) {
+        members.dismiss()
+        guard let window = index.windows.first(where: { $0.id == id }) else { return }
+        if window.available { perform(.show, window); return }
+        index.refresh(pid: window.pid)
+        if window.reopenApplication, let url = index.apps.first(where: { $0.processIdentifier == window.pid })?.bundleURL {
+            actions.cancelSelection()
+            launcher.open(url)
+        } else if let panel = host(for: id) {
+            notice.present("窗口暂不可用，已重新检查", on: panel)
+        }
+    }
+
+    func hover(_ button: BarButton, entered: Bool, on panel: TaskbarPanel) {
+        hoverTimer?.invalidate()
+        guard entered else {
+            if case .task(let id) = button.item.id, members.anchor == id { members.leave() }
+            return
+        }
+        guard case .task(let id) = button.item.id else { return }
+        if members.isVisible && members.anchor == id { members.keepOpen(); return }
+        guard !members.isKeyWindow else { return }
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) {
+            [weak self, weak button, weak panel] _ in
+            MainActor.assumeIsolated {
+                guard let self, let button, let panel, panel.isVisible, button.window === panel,
+                      button.hovering, button.item.id == .task(id), button.item.isFolder,
+                      NSEvent.pressedMouseButtons == 0, !panel.strip.isDragging, !self.members.isDragging,
+                      !self.members.isKeyWindow,
+                      !self.drawer.isVisible, !self.launchpad.isVisible else { return }
+                self.openMembers(id, on: panel, hover: true)
+            }
+        }
+    }
+
+    func openMembers(_ id: UUID, on panel: TaskbarPanel, hover: Bool = false) {
+        hoverTimer?.invalidate()
+        guard let slot = order.slot(id), slot.isGroup,
+              panels.contains(panel), !hidden else { return }
+        if !hover { drawer.dismiss(); launchpad.dismiss(); split.cancelGesture() }
+        notice.dismiss()
+        members.present(on: panel, id: id, entries: entries(for: slot, panel: panel), hover: hover)
+    }
+
+    func refreshMembers() {
+        guard members.isVisible, let panel = members.host else { return }
+        guard let slot = order.slot(members.anchor), slot.isGroup,
+              panels.contains(panel) else { members.dismiss(); return }
+        if !members.isDragging { members.refresh(entries(for: slot, panel: panel)) }
+    }
+
+    func groupTitle(_ slot: Slot) -> String {
+        let number = order.slots.filter(\.isGroup).firstIndex(where: { $0.id == slot.id }).map { $0 + 1 } ?? 1
+        let names = targets(slot.members).compactMap { $0.app.localizedName }
+        return "窗口组 \(number) · " + names.prefix(2).joined(separator: " + ") + "（\(slot.members.count) 扇）"
+    }
+
+    func entries(for slot: Slot, panel: TaskbarPanel) -> [GroupEntry] {
+        let windows = index.windows
+        let titles = TaskTitle.distinct(windows.map { w in
+            TaskTitle(pid: w.pid, title: w.title.isEmpty ? index.apps.first(where: { $0.processIdentifier == w.pid })?.localizedName ?? "应用" : w.title)
+        })
+        let byID = Dictionary(uniqueKeysWithValues: zip(windows, titles).map { ($0.id, ($0, $1)) })
+        let spaces = WindowServer.CurrentSpaces()
+        let focus = index.focused
+        return slot.members.compactMap { id -> GroupEntry? in
+            guard let (w, title) = byID[id], let app = index.apps.first(where: { $0.processIdentifier == w.pid }) else { return nil }
+            let minimized = w.minimized || app.isHidden || !w.available
+            let focused = focus == w.element && !minimized
+            let elsewhere = spaces.contains(w.number) == false
+            var detail = [app.localizedName ?? "应用"]
+            var badge: String?
+            if let other = host(for: id), other !== panel { detail.append(other.display.name); badge = "其他屏幕" }
+            if split.isLinked(id) { detail.append("分屏联动"); badge = badge ?? "分屏" }
+            if !w.available {
+                detail.append(w.reopenApplication ? "点击重新打开" : "暂不可用")
+                badge = w.reopenApplication ? "重新打开" : "暂不可用"
+            } else if w.fullScreen { detail.append("全屏"); badge = "全屏" }
+            else if w.minimized { detail.append("已最小化"); badge = "已收起" }
+            else if app.isHidden { detail.append("应用已隐藏"); badge = "已隐藏" }
+            else if elsewhere { detail.append("其他桌面"); badge = "其他桌面" }
+            else if focused { detail.append("前台") }
+            let icon = app.bundleURL.map(launcher.icon) ?? app.icon ?? NSImage(named: NSImage.applicationIconName)!
+            let source = !w.available || app.isHidden || elsewhere ? nil : w.number.map { ThumbnailSource(id: id, pid: w.pid, number: $0) }
+            return GroupEntry(id: id, title: title, detail: detail.joined(separator: " · "), image: icon,
+                              focused: focused, minimized: minimized, badge: badge, thumbnail: source)
+        }
+    }
+
+    func edit(_ message: String, on panel: TaskbarPanel?, change: (inout WindowOrder<UUID>) -> Void) {
+        let prior = order
+        change(&order)
+        guard prior != order else { return }
+        handoff = nil
+        drawer.dismiss()
+        pending = nil
+        actions.cancelSelection()
+        undoEdit = (prior, ProcessInfo.processInfo.systemUptime + 5)
+        scheduleRender()
+        let undo: () -> Void = { [weak self] in self?.undoGrouping() }
+        if members.isVisible, let after = order.slot(members.anchor), after.isGroup,
+           prior.slot(members.anchor) != after {
+            notice.dismiss()
+            members.edited(message, undo: undo)
+        } else {
+            members.dismiss()
+            if let panel { notice.present(message, on: panel, undo: undo) }
+        }
+    }
+
+    func undoGrouping() {
+        guard let undoEdit, undoEdit.deadline >= ProcessInfo.processInfo.systemUptime else { return }
+        self.undoEdit = nil
+        actions.cancelSelection()
+        pending = nil
+        notice.dismiss()
+        order.reconcile(index.windows.map(\.id))
+        order.undo(undoEdit.order)
+        refreshMembers()
+        scheduleRender()
+    }
+
+    func drop(_ source: UUID, on target: UUID, action: DropAction) {
+        guard let from = order.slot(source), let to = order.slot(target), let key = to.members.first else { return }
+        if let dragSnapshot, dragSnapshot[source] != from.members || dragSnapshot[target] != to.members { return }
+        if action == .group {
+            guard canGroup(Set(from.members + to.members)) else { return }
+        }
+        let text = action != .group ? "已调整顺序" : (from.isGroup && to.isGroup ? "已合并窗口组" :
+            (from.isGroup || to.isGroup ? "已加入窗口组" : "已创建窗口组"))
+        edit(text, on: host(for: key)) { $0.drop(source, on: target, action: action) }
+    }
+
+    func canGroup(_ keys: Set<UUID>) -> Bool {
+        let all = targets(Array(keys))
+        return all.count == keys.count && all.allSatisfy { $0.live && !$0.window.fullScreen }
+    }
+
+    func extract(_ ids: Set<UUID>, from source: UUID, on panel: TaskbarPanel) {
+        let drawer = targets(Array(ids)).filter { $0.app.bundleURL.map(launcher.inDrawer) == true }.count
+        let whole = (order.slot(source)?.members.count ?? 0) - ids.count < 2
+        let text = drawer > 0 ? "已移出，\(drawer) 扇窗口回到应用抽屉" : (whole ? "已拆散窗口组" : "已移出窗口组")
+        edit(text, on: panel) { $0.separate(ids, from: source) }
+    }
+
+    func handleMember(_ command: GroupPanel.Command) {
+        guard let panel = members.host, let slot = order.slot(members.anchor), slot.isGroup else { members.dismiss(); return }
+        let id = slot.id
+        switch command {
+        case .show(let key): if slot.members.contains(key) { showMember(key) }
+        case .extract(let key): extract([key], from: id, on: panel)
+        case let .reorder(key, target, after):
+            edit("已调整成员顺序", on: panel) { $0.reorder(key, in: id, relativeTo: target, after: after) }
+        case let .drop(key, dest, action):
+            guard let target = order.slot(dest), slot.members.contains(key),
+                  action != .group || canGroup(Set([key] + target.members)) else { return }
+            let message = action != .group ? "已移出窗口组" : target.isGroup ? "已移到另一个组" : "已创建窗口组"
+            edit(message, on: panel) { $0.moveMember(key, from: id, onto: dest, action: action) }
+        }
+    }
+
+    func drawerWindowMenu(_ key: UUID) -> NSMenu? {
+        guard let panel = host(for: key) else { return nil }
+        if let window = targets([key]).first?.window { return windowMenu(window, on: panel.display) }
+        let menu = NSMenu()
+        menu.command("重新检查窗口") { [weak self] in self?.showMember(key) }
+        return menu
+    }
+
+    func groupMenu(_ local: Slot, on panel: TaskbarPanel) -> NSMenu {
+        let menu = NSMenu()
+        let id = local.id
+        guard let slot = order.slot(id) else { return menu }
+        menu.header(groupTitle(slot))
+        split.addCommands(to: menu, for: local.members, on: panel.display)
+        menu.command("预览窗口", symbol: "rectangle.grid.2x2") { [weak self] in
+            self?.openMembers(id, on: panel)
+        }
+        let paths = Set(targets(local.members).compactMap { $0.app.bundleURL?.path })
+        for url in launcher.visiblePins where paths.contains(url.path) {
+            menu.command("取消固定「" + launcher.name(url) + "」", symbol: "pin.slash") { [weak self] in
+                self?.launcher.toggle(url)
+            }
+        }
+        menu.addItem(.separator())
+        menu.command("拆散窗口组", symbol: "rectangle.split.2x1") { [weak self] in
+            self?.extract(Set(slot.members), from: id, on: panel)
+        }
+        return menu
     }
 }

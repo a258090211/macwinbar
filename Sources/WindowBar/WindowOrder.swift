@@ -1,9 +1,11 @@
 import Foundation
 
+enum GroupCommand { case toggle, show, minimize }
+
 enum DropAction: Equatable { case before, after, group }
 
 /// The order belongs to live windows, not titles, processes, or the current z-order.
-struct WindowOrder<Key: Hashable> {
+struct WindowOrder<Key: Hashable>: Equatable {
     struct Slot: Equatable {
         let id = UUID()
         var members: [Key]
@@ -13,6 +15,68 @@ struct WindowOrder<Key: Hashable> {
     private(set) var slots: [Slot] = []
 
     func slot(_ id: UUID) -> Slot? { slots.first { $0.id == id } }
+
+    func containing(_ key: Key) -> Slot? { slots.first { $0.members.contains(key) } }
+
+    mutating func extract(_ key: Key, from id: UUID) {
+        separate([key], from: id)
+    }
+
+    /// Validate the entire selection before changing any slot. A closed source
+    /// or a stale target must never turn a "move" into a partial extraction.
+    mutating func separate(_ keys: Set<Key>, from id: UUID, asGroup: Bool = false) {
+        guard !keys.isEmpty, let index = slots.firstIndex(where: { $0.id == id }),
+              slots[index].isGroup, keys.isSubset(of: slots[index].members) else { return }
+        let selected = slots[index].members.filter(keys.contains)
+        if selected.count == slots[index].members.count {
+            if !asGroup { dissolve(id) }
+            return
+        }
+        guard !asGroup || selected.count > 1 else { return }
+        slots[index].members.removeAll(where: keys.contains)
+        let result = asGroup ? [Slot(members: selected)] : selected.map { Slot(members: [$0]) }
+        slots.insert(contentsOf: result, at: index + 1)
+    }
+
+    mutating func form(_ keys: Set<Key>) {
+        let selected = slots.filter { !$0.isGroup && keys.contains($0.members[0]) }
+        guard selected.count > 1, selected.count == keys.count, let first = selected.first else { return }
+        move(keys.subtracting(first.members), to: first.id)
+    }
+
+    mutating func move(_ keys: Set<Key>, to id: UUID) {
+        guard !keys.isEmpty, let target = slot(id), keys.isDisjoint(with: target.members) else { return }
+        let ordered = slots.flatMap(\.members).filter(keys.contains)
+        guard ordered.count == keys.count else { return }
+        for i in slots.indices {
+            if slots[i].id == id { slots[i].members += ordered }
+            else { slots[i].members.removeAll(where: keys.contains) }
+        }
+        slots.removeAll { $0.members.isEmpty }
+    }
+
+    mutating func moveMember(_ key: Key, from source: UUID, onto target: UUID, action: DropAction) {
+        guard let group = slot(source), group.isGroup, group.members.contains(key),
+              source != target, slot(target) != nil else { return }
+        if action == .group { move([key], to: target); return }
+        extract(key, from: source)
+        if let new = containing(key) { drop(new.id, on: target, action: action) }
+    }
+
+    mutating func reorder(_ key: Key, in id: UUID, relativeTo other: Key, after: Bool) {
+        guard key != other, let i = slots.firstIndex(where: { $0.id == id }),
+              let old = slots[i].members.firstIndex(of: key),
+              let dest = slots[i].members.firstIndex(of: other) else { return }
+        slots[i].members.remove(at: old)
+        slots[i].members.insert(key, at: dest - (old < dest ? 1 : 0) + (after ? 1 : 0))
+    }
+
+    /// Undo membership and ordering only. Never resurrect a closed document.
+    mutating func undo(_ prior: Self) {
+        let live = slots.flatMap(\.members)
+        self = prior
+        reconcile(live)
+    }
 
     mutating func reconcile(_ live: [Key]) {
         var remaining = Set(live)
@@ -52,7 +116,14 @@ struct WindowOrder<Key: Hashable> {
         switch action {
         case .before: slots.insert(moving, at: new)
         case .after: slots.insert(moving, at: new + 1)
-        case .group: slots[new].members.append(contentsOf: moving.members)
+        case .group:
+            if moving.isGroup && !slots[new].isGroup {
+                var group = moving
+                group.members += slots[new].members
+                slots[new] = group
+            } else {
+                slots[new].members += moving.members
+            }
         }
     }
 

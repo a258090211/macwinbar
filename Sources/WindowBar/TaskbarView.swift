@@ -12,7 +12,19 @@ final class TaskbarView: NSView {
     private(set) var overflow: [BarItem] = []
     var invoke: ((BarItem.ID, NSView, Bool) -> Void)?
     var dropped: ((BarItem.ID, BarItem.ID, DropAction) -> Void)?
-    var dissolve: ((UUID) -> Void)?
+    var hoverGroup: ((BarButton, Bool) -> Void)?
+    var openMembers: ((BarButton) -> Void)?
+    var pressBegan: ((BarButton) -> Void)?
+    var groupDrop: ((BarButton, CGPoint, BarButton?) -> UUID?)?
+    var dragBegan: (() -> Void)?
+    var groupPreview: ((String?) -> Void)?
+    private var escapeMonitor: Any?
+    private var escapeTimer: Timer?
+    private var cancelled = false
+    private weak var draggingButton: BarButton?
+    private var memberDragging = false
+    func button(for id: UUID) -> BarButton? { buttons.values.first { $0.item.id == .task(id) } }
+
     var dragEnded: (() -> Void)?
     var dropURL: ((URL, Bool) -> Bool)?
     var dropOutside: ((BarItem.ID, NSPoint) -> Void)?
@@ -45,19 +57,13 @@ final class TaskbarView: NSView {
         return (id, point.x < target.frame.midX ? .before : .after)
     }
 
-    func showSelection(_ id: BarItem.ID) {
-        for button in buttons.values {
-            if case .task = button.item.id { button.item.active = button.item.id == id }
-        }
-    }
-
     private var ghost: NSImageView?
     private var marker: CGFloat?
     private var dwell = HoverDrop<BarItem.ID>()
     private var timer: Timer?
     private var drop: (BarItem.ID, BarItem.ID, DropAction)?
     private var lastPoint = CGPoint.zero
-    var isDragging: Bool { ghost != nil }
+    var isDragging: Bool { ghost != nil || memberDragging }
 
     override func rightMouseDown(with event: NSEvent) { invoke?(.settings, self, true) }
 
@@ -170,7 +176,15 @@ final class TaskbarView: NSView {
     }
 
     func drag(_ source: BarButton, to point: CGPoint) {
+        guard !cancelled, !memberDragging else { return }
         if ghost == nil {
+            dragBegan?()
+            draggingButton = source
+            escapeTimer = Self.watchEscape { [weak self] in self?.cancelDrag() }
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 { self?.cancelDrag(); return nil }
+                return event
+            }
             let view = NSImageView(frame: .zero)
             view.image = source.item.images.first
             view.imageScaling = .scaleProportionallyUpOrDown
@@ -204,12 +218,13 @@ final class TaskbarView: NSView {
         drop = nil
         if let hit, hit !== source, bounds.contains(point), hit.frame.insetBy(dx: -9, dy: -7).contains(point) {
             let x = point.x - hit.frame.minX
-            let before = x < 4 || (x < hit.frame.width - 5 && source.frame.minX > hit.frame.minX)
+            let inset = max(6, hit.frame.width * 0.18)
+            let before = x < inset || (x < hit.frame.width - inset && source.frame.minX > hit.frame.minX)
             if let (from, to) = source.item.reorderIDs(with: hit.item) {
                 insertion = before ? hit.frame.minX - 2 : hit.frame.maxX + 2
                 drop = (from, to, before ? .before : .after)
             }
-            if source.item.canGroup(with: hit.item), hit.frame.contains(point), x >= 4, x < hit.frame.width - 5 {
+            if source.item.canGroup(with: hit.item), hit.frame.contains(point), x >= inset, x < hit.frame.width - inset {
                 candidate = hit.item.buttonID
             }
         }
@@ -221,7 +236,7 @@ final class TaskbarView: NSView {
         }
         if dwell.candidate != candidate {
             timer?.invalidate()
-            if let old = dwell.candidate { buttons[old]?.preview = [] }
+            if let old = dwell.candidate { buttons[old]?.preview = []; groupPreview?(nil) }
             dwell.update(candidate, at: now)
             if candidate != nil {
                 let timer = Timer(timeInterval: HoverDrop<BarItem.ID>.delay + 0.01, repeats: false) {
@@ -234,17 +249,35 @@ final class TaskbarView: NSView {
             }
         }
         let ready = dwell.ready(at: now)
-        if let candidate, ready, let target = buttons[candidate] {
-            drop = (source.item.id, target.item.id, .group)
-            if target.preview.isEmpty { target.preview = target.item.images + source.item.images }
+        let readyButton = ready ? candidate.flatMap { buttons[$0] } : nil
+        let incoming = window.flatMap { window in
+            groupDrop?(source, window.convertPoint(toScreen: convert(point, to: nil)), readyButton)
         }
-        ghost?.isHidden = ready
+        if let incoming {
+            drop = (source.item.id, .task(incoming), .group)
+        } else if let target = readyButton {
+            drop = (source.item.id, target.item.id, .group)
+            if target.preview.isEmpty {
+                target.preview = target.item.images + source.item.images
+                let action = target.item.isFolder && source.item.isFolder ? "合并窗口组" :
+                    (target.item.isFolder || source.item.isFolder ? "加入窗口组" : "创建窗口组")
+                if !target.item.isFolder || groupDrop == nil {
+                    groupPreview?("\(action) · \(target.preview.count) 扇")
+                }
+            }
+        }
+        ghost?.isHidden = ready || incoming != nil || !bounds.contains(point)
         marker = ready ? nil : insertion
         needsDisplay = true
     }
 
     func finishDrag(_ source: BarButton, at point: CGPoint) {
-        updateTarget(source, at: point)
+        guard draggingButton === source else { return }
+        if cancelled { drop = nil } else { updateTarget(source, at: point) }
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor); self.escapeMonitor = nil }
+        escapeTimer?.invalidate(); escapeTimer = nil
+        draggingButton = nil
+        groupPreview?(nil)
         timer?.invalidate()
         if let old = dwell.candidate { buttons[old]?.preview = [] }
         dwell = HoverDrop()
@@ -256,10 +289,64 @@ final class TaskbarView: NSView {
         buttons.values.forEach { $0.needsDisplay = true }
         needsDisplay = true
         if let (from, to, action) = drop { dropped?(from, to, action) }
-        else if !bounds.contains(point), let window, !source.item.isFolder {
+        else if !cancelled, !bounds.contains(point), let window, !source.item.isFolder {
             dropOutside?(source.item.id, window.convertPoint(toScreen: convert(point, to: nil)))
         }
         drop = nil
         dragEnded?()
+    }
+
+    // The non-activating bar cannot become key. Check just Escape during
+    // a drag without installing a global keyboard event monitor.
+    static func watchEscape(_ cancel: @escaping () -> Void) -> Timer {
+        let timer = Timer(timeInterval: 0.025, repeats: true) { _ in
+            if CGEventSource.keyState(.combinedSessionState, key: 53) { cancel() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    func cancelDrag() {
+        guard let source = draggingButton else { return }
+        cancelled = true
+        source.isHighlighted = false
+        finishDrag(source, at: .zero)
+    }
+
+    func consumeCancelledDrag() -> Bool {
+        defer { cancelled = false }
+        return cancelled
+    }
+
+    /// A member drag starts in another nonactivating panel. Freeze this strip
+    /// and use the same target geometry and insertion marks as a button drag.
+    func blankTaskSpace(_ screenPoint: NSPoint) -> Bool {
+        guard let window else { return false }
+        let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        return bounds.contains(point) && !buttons.values.contains { $0.frame.contains(point) }
+    }
+
+    func memberTarget(at screenPoint: NSPoint, excluding source: UUID) -> (UUID, DropAction?)? {
+        guard let window else { return nil }
+        let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        guard bounds.contains(point), let target = buttons.values.first(where: { $0.frame.contains(point) }),
+              case .task(let id) = target.item.id, id != source, target.item.canJoinGroup else { return nil }
+        let fraction = (point.x - target.frame.minX) / target.frame.width
+        if fraction > 0.18 && fraction < 0.82 { return (id, nil) }
+        return (id, fraction <= 0.18 ? .before : .after)
+    }
+
+    func markMemberDrop(_ id: UUID?, action: DropAction?, image: NSImage?) {
+        memberDragging = image != nil
+        marker = nil
+        for button in buttons.values where !button.preview.isEmpty { button.preview = [] }
+        if let id, let button = button(for: id), let action {
+            switch action {
+            case .group: button.preview = button.item.images + [image].compactMap { $0 }
+            case .before: marker = button.frame.minX - 2
+            case .after: marker = button.frame.maxX + 2
+            }
+        }
+        needsDisplay = true
     }
 }
