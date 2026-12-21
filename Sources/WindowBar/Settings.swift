@@ -31,6 +31,8 @@ struct SettingsState: Equatable {
     var compact = false
     var titles = TitleMode.automatic
     var badges = true
+    var aiActivity = true
+    var aiHookCopied = false
     var hoverPreview = true
     var showTrash = true
     var showDesktop = true
@@ -40,6 +42,8 @@ struct SettingsState: Equatable {
     var avoid = false
     var topSplit = true
     var switcherHotKey = true
+    var switcherCombo = HotKeyCombo.defaultSwitcher
+    var exposeRightClickClose = true
     var fast = true
     var precise = true
     var supportsFocus = true
@@ -49,6 +53,8 @@ struct SettingsState: Equatable {
     var pins: [Item] = []
     var drawer: [Item] = []
     var dock = false
+    var launchAtLogin = false
+    var launchAtLoginNeedsApproval = false
     var trusted = false
     var thumbnails = false
     var automaticUpdates: Bool?
@@ -58,11 +64,12 @@ struct SettingsState: Equatable {
 }
 
 enum SettingsAction {
-    case compact(Bool), titles(TitleMode), badges(Bool), hoverPreview(Bool), showTrash(Bool), showDesktop(Bool), glass(Bool), autoHide(Bool)
-    case avoid(Bool), topSplit(Bool), switcherHotKey(Bool), fast(Bool), precise(Bool)
+    case compact(Bool), titles(TitleMode), badges(Bool), aiActivity(Bool), openAIStatusDir, copyAIHookScript
+    case hoverPreview(Bool), showTrash(Bool), showDesktop(Bool), glass(Bool), autoHide(Bool)
+    case avoid(Bool), topSplit(Bool), switcherHotKey(Bool), switcherCombo(HotKeyCombo), resetSwitcherCombo, exposeRightClickClose(Bool), fast(Bool), precise(Bool)
     case favorites(Bool), resetFavorites, resetOrder
     case pinApp, pinFolder, addToDrawer, open(URL), unpin(URL), store(URL, Bool)
-    case dock, accessibility, thumbnails, automaticUpdates(Bool), checkUpdates
+    case dock, launchAtLogin(Bool), openLoginItems, accessibility, thumbnails, automaticUpdates(Bool), checkUpdates
 }
 
 /// One snapshot of the live controls. The app applies each action to its
@@ -238,7 +245,20 @@ private struct SettingsView: View {
         Section("外观与显示") {
             option("自动隐藏任务栏", "将指针移到屏幕底部时显示。", \.autoHide, SettingsAction.autoHide)
             option("单窗口悬停预览", "指针停留在任务栏窗口图标上时显示实时缩略图与快捷操作。", \.hoverPreview, SettingsAction.hoverPreview)
-            option("显示程序坞角标", "在应用和窗口组图标上同步未读数量。", \.badges, SettingsAction.badges)
+            option("显示新增消息角标", "仅提示后台新增的未读消息（+1 / 新），忽略原有历史未读。", \.badges, SettingsAction.badges)
+            option("监控 AI 应用活动", "自动识别 Antigravity、Codex、Claude Code 的运行 / 待确认 / 后台完成状态，并支持本地 Hook 协议。", \.aiActivity, SettingsAction.aiActivity)
+            if state.aiActivity {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Button("打开状态目录") { model.send(.openAIStatusDir) }
+                        Button(state.aiHookCopied ? "已复制 Hook 脚本" : "复制 Hook 脚本") {
+                            model.send(.copyAIHookScript)
+                        }
+                    }
+                } label: {
+                    label("本地 Hook 接入", "可选：将状态 JSON 写入 ai-status 目录即可精准上报审批与摘要。")
+                }
+            }
             option("显示废纸篓", "在任务栏右侧显示原生废纸篓，支持拖入删除与右键清倒。", \.showTrash, SettingsAction.showTrash)
             option("显示「显示桌面」按钮", "在任务栏最右侧一键收起或恢复当前屏幕窗口。", \.showDesktop, SettingsAction.showDesktop)
             if state.supportsGlass {
@@ -255,7 +275,23 @@ private struct SettingsView: View {
                    \.avoid, SettingsAction.avoid)
         }
         Section("窗口切换") {
-            option("窗口搜索快捷键（⌥Space）", "随时按 Option + Space 呼出跨屏窗口模糊搜索切换器。", \.switcherHotKey, SettingsAction.switcherHotKey)
+            option("窗口搜索快捷键", "随时按快捷键呼出跨屏窗口模糊搜索切换器。", \.switcherHotKey, SettingsAction.switcherHotKey)
+            if state.switcherHotKey {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        ShortcutRecorderButton(combo: state.switcherCombo) { next in
+                            model.send(.switcherCombo(next))
+                        }
+                        if state.switcherCombo != .defaultSwitcher {
+                            Button("恢复默认") { model.send(.resetSwitcherCombo) }
+                        }
+                    }
+                } label: {
+                    label("快捷键组合", "点击按钮后按下任意组合键（需含 ⌘ / ⌥ / ⌃），按 Esc 取消。")
+                }
+            }
+            option("调度中心右键关闭窗口", "在 Mission Control 或应用程序窗口预览中右键缩略图直接关闭窗口。",
+                   \.exposeRightClickClose, SettingsAction.exposeRightClickClose)
             option("快速收起", "并行处理多个应用，缩短收起整组窗口的等待时间。", \.fast, SettingsAction.fast)
             if state.supportsFocus {
                 option("精准窗口激活", "切换应用时优先把选中的窗口带到最前面。", \.precise, SettingsAction.precise)
@@ -313,7 +349,18 @@ private struct SettingsView: View {
     }
 
     @ViewBuilder private var system: some View {
-        Section("系统程序坞") {
+        Section("启动与程序坞") {
+            Toggle(isOn: binding(\.launchAtLogin, SettingsAction.launchAtLogin)) {
+                label("开机自动启动",
+                      state.launchAtLoginNeedsApproval
+                        ? "已提交开机启动，请在「系统设置 → 通用 → 登录项」中允许 WindowBar。"
+                        : "登录 macOS 时自动在后台启动 WindowBar。")
+            }
+            if state.launchAtLoginNeedsApproval {
+                LabeledContent("登录项权限") {
+                    Button("打开登录项设置…") { model.send(.openLoginItems) }
+                }
+            }
             LabeledContent {
                 Button(state.dock ? "恢复系统程序坞" : "替代系统程序坞…") { model.send(.dock) }
             } label: {
@@ -337,6 +384,53 @@ private struct SettingsView: View {
                     label("自动检查更新", "每天检查一次，安装前由你确认。")
                 }
             }
+        }
+    }
+}
+
+private struct ShortcutRecorderButton: View {
+    let combo: HotKeyCombo
+    let onRecord: (HotKeyCombo) -> Void
+
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        Button {
+            if recording { stopRecording() } else { startRecording() }
+        } label: {
+            Text(recording ? "请按下快捷键…" : combo.displayString)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .frame(minWidth: 84)
+        }
+        .buttonStyle(.bordered)
+        .tint(recording ? .accentColor : nil)
+        .onDisappear { stopRecording() }
+    }
+
+    private func startRecording() {
+        stopRecording()
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape
+                stopRecording()
+                return nil
+            }
+            if let captured = HotKeyCombo.from(event: event) {
+                stopRecording()
+                onRecord(captured)
+                return nil
+            }
+            NSSound.beep()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        recording = false
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
         }
     }
 }

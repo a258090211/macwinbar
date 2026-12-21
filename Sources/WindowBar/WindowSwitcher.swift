@@ -1,7 +1,136 @@
 import AppKit
 import Carbon
 
-// MARK: - Zero-Permission Carbon Global HotKey (Option+Space)
+// MARK: - Configurable HotKey Combo & Zero-Permission Carbon Global HotKey
+
+struct HotKeyCombo: Equatable, Codable, Sendable {
+    var keyCode: UInt32
+    var modifiers: UInt32
+
+    static let defaultSwitcher = HotKeyCombo(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
+
+    private static let codeKey = "switcherHotKeyCode"
+    private static let modifiersKey = "switcherHotKeyModifiers"
+
+    static func load(from defaults: UserDefaults = .standard) -> HotKeyCombo {
+        guard defaults.object(forKey: codeKey) != nil,
+              defaults.object(forKey: modifiersKey) != nil else {
+            return .defaultSwitcher
+        }
+        let code = UInt32(defaults.integer(forKey: codeKey))
+        let mods = UInt32(defaults.integer(forKey: modifiersKey))
+        guard mods != 0 else { return .defaultSwitcher }
+        return HotKeyCombo(keyCode: code, modifiers: mods)
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(Int(keyCode), forKey: Self.codeKey)
+        defaults.set(Int(modifiers), forKey: Self.modifiersKey)
+    }
+
+    static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var result: UInt32 = 0
+        if flags.contains(.command) { result |= UInt32(cmdKey) }
+        if flags.contains(.option) { result |= UInt32(optionKey) }
+        if flags.contains(.control) { result |= UInt32(controlKey) }
+        if flags.contains(.shift) { result |= UInt32(shiftKey) }
+        return result
+    }
+
+    static func from(event: NSEvent) -> HotKeyCombo? {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // Require at least one primary modifier (Command, Option, or Control)
+        guard !flags.intersection([.command, .option, .control]).isEmpty else { return nil }
+        let mods = carbonModifiers(from: flags)
+        guard mods != 0 else { return nil }
+        return HotKeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
+    }
+
+    var displayString: String {
+        var text = ""
+        if modifiers & UInt32(controlKey) != 0 { text += "⌃" }
+        if modifiers & UInt32(optionKey) != 0 { text += "⌥" }
+        if modifiers & UInt32(shiftKey) != 0 { text += "⇧" }
+        if modifiers & UInt32(cmdKey) != 0 { text += "⌘" }
+        text += Self.keyName(for: keyCode)
+        return text
+    }
+
+    static func keyName(for keyCode: UInt32) -> String {
+        switch Int(keyCode) {
+        case kVK_Space: return "Space"
+        case kVK_Return: return "↩"
+        case kVK_Tab: return "⇥"
+        case kVK_Escape: return "⎋"
+        case kVK_Delete: return "⌫"
+        case kVK_ForwardDelete: return "⌦"
+        case kVK_LeftArrow: return "←"
+        case kVK_RightArrow: return "→"
+        case kVK_UpArrow: return "↑"
+        case kVK_DownArrow: return "↓"
+        case kVK_ANSI_A: return "A"
+        case kVK_ANSI_B: return "B"
+        case kVK_ANSI_C: return "C"
+        case kVK_ANSI_D: return "D"
+        case kVK_ANSI_E: return "E"
+        case kVK_ANSI_F: return "F"
+        case kVK_ANSI_G: return "G"
+        case kVK_ANSI_H: return "H"
+        case kVK_ANSI_I: return "I"
+        case kVK_ANSI_J: return "J"
+        case kVK_ANSI_K: return "K"
+        case kVK_ANSI_L: return "L"
+        case kVK_ANSI_M: return "M"
+        case kVK_ANSI_N: return "N"
+        case kVK_ANSI_O: return "O"
+        case kVK_ANSI_P: return "P"
+        case kVK_ANSI_Q: return "Q"
+        case kVK_ANSI_R: return "R"
+        case kVK_ANSI_S: return "S"
+        case kVK_ANSI_T: return "T"
+        case kVK_ANSI_U: return "U"
+        case kVK_ANSI_V: return "V"
+        case kVK_ANSI_W: return "W"
+        case kVK_ANSI_X: return "X"
+        case kVK_ANSI_Y: return "Y"
+        case kVK_ANSI_Z: return "Z"
+        case kVK_ANSI_0: return "0"
+        case kVK_ANSI_1: return "1"
+        case kVK_ANSI_2: return "2"
+        case kVK_ANSI_3: return "3"
+        case kVK_ANSI_4: return "4"
+        case kVK_ANSI_5: return "5"
+        case kVK_ANSI_6: return "6"
+        case kVK_ANSI_7: return "7"
+        case kVK_ANSI_8: return "8"
+        case kVK_ANSI_9: return "9"
+        case kVK_ANSI_Grave: return "`"
+        case kVK_ANSI_Minus: return "-"
+        case kVK_ANSI_Equal: return "="
+        case kVK_ANSI_LeftBracket: return "["
+        case kVK_ANSI_RightBracket: return "]"
+        case kVK_ANSI_Backslash: return "\\"
+        case kVK_ANSI_Semicolon: return ";"
+        case kVK_ANSI_Quote: return "'"
+        case kVK_ANSI_Comma: return ","
+        case kVK_ANSI_Period: return "."
+        case kVK_ANSI_Slash: return "/"
+        case kVK_F1: return "F1"
+        case kVK_F2: return "F2"
+        case kVK_F3: return "F3"
+        case kVK_F4: return "F4"
+        case kVK_F5: return "F5"
+        case kVK_F6: return "F6"
+        case kVK_F7: return "F7"
+        case kVK_F8: return "F8"
+        case kVK_F9: return "F9"
+        case kVK_F10: return "F10"
+        case kVK_F11: return "F11"
+        case kVK_F12: return "F12"
+        default: return "Key(\(keyCode))"
+        }
+    }
+}
 
 @MainActor
 final class GlobalHotKey {
@@ -74,6 +203,7 @@ struct SwitcherEntry: Equatable {
     let displayName: String
     let detail: String
     let badge: String?
+    var aiActivity: AIActivityInfo? = nil
     let icon: NSImage
     let focused: Bool
     let minimized: Bool
@@ -105,7 +235,8 @@ enum WindowSwitcherFilter {
         let title = entry.title.lowercased()
         let app = entry.appName.lowercased()
         let eng = entry.englishAppName.lowercased()
-        let extra = (entry.displayName + " " + entry.detail + " " + (entry.badge ?? "")).lowercased()
+        let aiText = entry.aiActivity.map { "\($0.hoverStatusLine) \($0.state.searchKeywords)" } ?? ""
+        let extra = (entry.displayName + " " + entry.detail + " " + (entry.badge ?? "") + " " + aiText).lowercased()
 
         var total = 0
         for token in tokens {
@@ -164,6 +295,7 @@ private final class SwitcherCellView: NSTableCellView {
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subLabel = NSTextField(labelWithString: "")
+    private let aiPill = NSTextField(labelWithString: "")
     private let pill = NSTextField(labelWithString: "")
 
     override var isFlipped: Bool { true }
@@ -176,13 +308,18 @@ private final class SwitcherCellView: NSTableCellView {
         subLabel.font = .systemFont(ofSize: 11)
         subLabel.textColor = .secondaryLabelColor
         subLabel.lineBreakMode = .byTruncatingTail
+        aiPill.font = .systemFont(ofSize: 10, weight: .semibold)
+        aiPill.alignment = .center
+        aiPill.wantsLayer = true
+        aiPill.layer?.cornerRadius = 5
+        aiPill.layer?.masksToBounds = true
         pill.font = .systemFont(ofSize: 10, weight: .medium)
         pill.textColor = .secondaryLabelColor
         pill.alignment = .center
         pill.wantsLayer = true
         pill.layer?.cornerRadius = 5
         pill.layer?.masksToBounds = true
-        for v in [iconView, titleLabel, subLabel, pill] as [NSView] { addSubview(v) }
+        for v in [iconView, titleLabel, subLabel, aiPill, pill] as [NSView] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -192,8 +329,18 @@ private final class SwitcherCellView: NSTableCellView {
         iconView.alphaValue = entry.minimized ? 0.58 : 1.0
         titleLabel.stringValue = entry.title
         titleLabel.textColor = entry.minimized ? .secondaryLabelColor : .labelColor
-        subLabel.stringValue = entry.detail
-        if let badge = entry.badge, !badge.isEmpty {
+        if let ai = entry.aiActivity, ai.state != .idle {
+            let suffix = ai.summary.isEmpty ? "" : " · \(ai.summary)"
+            subLabel.stringValue = entry.detail + suffix
+            aiPill.stringValue = ai.compactPillText
+            aiPill.textColor = ai.state.tintColor
+            aiPill.layer?.backgroundColor = ai.state.tintColor.withAlphaComponent(0.16).cgColor
+            aiPill.isHidden = false
+        } else {
+            subLabel.stringValue = entry.detail
+            aiPill.isHidden = true
+        }
+        if let badge = entry.badge, !badge.isEmpty, !(entry.aiActivity != nil && badge == "前台") {
             pill.stringValue = badge
             pill.isHidden = false
             pill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
@@ -206,15 +353,21 @@ private final class SwitcherCellView: NSTableCellView {
     override func layout() {
         super.layout()
         iconView.frame = CGRect(x: 12, y: floor((bounds.height - 28) / 2), width: 28, height: 28)
-        let pillWidth: CGFloat = pill.isHidden ? 0 : max(40, ceil(pill.attributedStringValue.size().width) + 12)
+        var rightEdge = bounds.width - 12
+        if !pill.isHidden {
+            let pillWidth = max(40, ceil(pill.attributedStringValue.size().width) + 12)
+            pill.frame = CGRect(x: rightEdge - pillWidth, y: floor((bounds.height - 18) / 2), width: pillWidth, height: 18)
+            rightEdge = pill.frame.minX - 6
+        }
+        if !aiPill.isHidden {
+            let aiWidth = max(44, ceil(aiPill.attributedStringValue.size().width) + 12)
+            aiPill.frame = CGRect(x: rightEdge - aiWidth, y: floor((bounds.height - 18) / 2), width: aiWidth, height: 18)
+            rightEdge = aiPill.frame.minX - 6
+        }
         let textX: CGFloat = 49
-        let textRight = bounds.width - (pill.isHidden ? 12 : pillWidth + 18)
-        let textW = max(20, textRight - textX)
+        let textW = max(20, rightEdge - textX)
         titleLabel.frame = CGRect(x: textX, y: 7, width: textW, height: 17)
         subLabel.frame = CGRect(x: textX, y: 26, width: textW, height: 14)
-        if !pill.isHidden {
-            pill.frame = CGRect(x: bounds.width - pillWidth - 12, y: floor((bounds.height - 18) / 2), width: pillWidth, height: 18)
-        }
     }
 }
 
@@ -257,7 +410,13 @@ private final class SwitcherPreviewBox: NSView {
             return
         }
         titleLabel.stringValue = entry.title
-        metaLabel.stringValue = entry.detail
+        if let ai = entry.aiActivity, ai.state != .idle {
+            metaLabel.stringValue = "\(ai.hoverStatusLine)  ·  \(entry.detail)"
+            metaLabel.textColor = ai.state.tintColor
+        } else {
+            metaLabel.stringValue = entry.detail
+            metaLabel.textColor = .secondaryLabelColor
+        }
         thumbView.image = image ?? entry.icon
         thumbView.imageScaling = image != nil ? .scaleProportionallyUpOrDown : .scaleNone
         needsLayout = true

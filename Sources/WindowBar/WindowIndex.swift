@@ -193,7 +193,7 @@ final class WindowSource {
                 let isWeChat = self.isWeChat
                 self.queue.async { [weak self] in
                     guard !lifecycle.isStopped else { return }
-                    let result = AX.snapshot(element, pid: pid, readControls: isWeChat).map {
+                    let result = AX.snapshot(element, pid: pid).map {
                         isWeChat ? WeChatWindows.filter($0, previous: previous) : $0
                     }
                     let hasMissing = result.map { !prior.isSubset(of: Set($0.windows.map(\.element))) } ?? false

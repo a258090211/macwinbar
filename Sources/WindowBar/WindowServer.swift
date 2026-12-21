@@ -40,6 +40,30 @@ enum WindowServer {
         let onScreen: Bool
     }
 
+    struct WindowMeta: Equatable {
+        let layer: Int
+        let alpha: Double
+        let frame: CGRect
+        let onScreen: Bool
+    }
+
+    /// Lightweight per-PID metadata lookup (all layers) used to filter auxiliary floating/IME/tooltip overlays.
+    static func meta(pid: pid_t) -> [CGWindowID: WindowMeta]? {
+        guard let rows = CGWindowListCopyWindowInfo(.excludeDesktopElements, 0) as? [[String: Any]] else { return nil }
+        var result = [CGWindowID: WindowMeta]()
+        for row in rows {
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,
+                  let layer = row[kCGWindowLayer as String] as? Int,
+                  let data = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: data) else { continue }
+            let alpha = row[kCGWindowAlpha as String] as? Double ?? 1
+            let onScreen = row[kCGWindowIsOnscreen as String] as? Bool ?? false
+            result[id] = WindowMeta(layer: layer, alpha: alpha, frame: frame, onScreen: onScreen)
+        }
+        return result
+    }
+
     /// Called on a provider's queue only when a window goes missing.
     static func list(pid: pid_t) -> [CGWindowID: Window]? {
         guard let rows = CGWindowListCopyWindowInfo(.excludeDesktopElements, 0) as? [[String: Any]] else { return nil }

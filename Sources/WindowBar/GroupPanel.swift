@@ -8,6 +8,7 @@ struct GroupEntry: Equatable {
     var focused = false
     var minimized = false
     var badge: String?
+    var aiActivity: AIActivityInfo? = nil
     var thumbnail: ThumbnailSource?
 }
 
@@ -152,8 +153,10 @@ final class GroupCard: NSButton {
         isBordered = false
         title = ""
         focusRingType = .none
-        setAccessibilityLabel(item.title + "，" + item.detail)
-        toolTip = item.title + "\n" + item.detail
+        let aiLine = item.aiActivity.flatMap { $0.state == .idle ? nil : $0.hoverStatusLine }
+        let a11y = [item.title, item.detail, aiLine].compactMap { $0 }.joined(separator: "，")
+        setAccessibilityLabel(a11y)
+        toolTip = [item.title, item.detail, aiLine].compactMap { $0 }.joined(separator: "\n")
         target = self
         action = #selector(choose)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
@@ -218,6 +221,38 @@ final class GroupCard: NSButton {
         }
         NSColor.labelColor.withAlphaComponent(0.11).setStroke()
         shape.stroke()
+        if let ai = entry.aiActivity, ai.state != .idle, !ai.hoverStatusLine.isEmpty {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let pillFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            let pStyle = NSMutableParagraphStyle()
+            pStyle.lineBreakMode = .byTruncatingTail
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: pillFont,
+                .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.95) : NSColor.labelColor,
+                .paragraphStyle: pStyle
+            ]
+            let line = ai.hoverStatusLine as NSString
+            let textSize = line.size(withAttributes: labelAttrs)
+            let maxPillW = max(48, well.width - 12)
+            let pillW = min(maxPillW, ceil(textSize.width) + 24)
+            let pillH: CGFloat = 20
+            let pillRect = CGRect(x: well.minX + 6, y: well.maxY - pillH - 6, width: pillW, height: pillH)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2)
+            (dark ? NSColor(white: 0.10, alpha: 0.82) : NSColor(white: 0.98, alpha: 0.90)).setFill()
+            pillPath.fill()
+            ai.state.tintColor.withAlphaComponent(dark ? 0.55 : 0.45).setStroke()
+            pillPath.lineWidth = 1
+            pillPath.stroke()
+            ai.state.tintColor.setFill()
+            NSBezierPath(ovalIn: CGRect(x: pillRect.minX + 7, y: pillRect.midY - 3, width: 6, height: 6)).fill()
+            let textRect = CGRect(
+                x: pillRect.minX + 17,
+                y: floor(pillRect.midY - ceil(textSize.height) / 2),
+                width: max(8, pillRect.width - 23),
+                height: ceil(textSize.height)
+            )
+            line.draw(in: textRect, withAttributes: labelAttrs)
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         let baseline = well.maxY + 16

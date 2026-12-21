@@ -20,6 +20,8 @@ struct BarItem: Equatable {
     var windowKeys: String? = nil
     var caption: WindowCaption = .original
     var badge: String? = nil
+    var badgeAttention = false
+    var aiActivity: AIActivityInfo? = nil
     var applications: [URL] = []
     private(set) var anchor: URL?
 
@@ -54,6 +56,14 @@ struct BarItem: Equatable {
                 var live = tasks[index]
                 live.anchor = url
                 live.badge = live.badge ?? pin.badge
+                live.badgeAttention = live.badgeAttention || pin.badgeAttention
+                if let pinAI = pin.aiActivity {
+                    if let liveAI = live.aiActivity {
+                        if pinAI.state > liveAI.state { live.aiActivity = pinAI }
+                    } else {
+                        live.aiActivity = pinAI
+                    }
+                }
                 items.append(live)
             } else {
                 pin.caption = .icon
@@ -85,11 +95,21 @@ struct BarItem: Equatable {
     }
 
     var label: String {
-        let basic = help.isEmpty ? title : help
-        return badge.map { basic + " · " + $0 } ?? basic
+        var basic = help.isEmpty ? title : help
+        if let badge { basic += " · " + badge }
+        if let ai = aiActivity, ai.state != .idle {
+            let line = ai.hoverStatusLine
+            if !line.isEmpty && !basic.contains(line) { basic += " · " + line }
+        }
+        return basic
     }
     var toolTip: String {
-        if case .task = id, !isFolder { return title }
+        if case .task = id, !isFolder {
+            if let ai = aiActivity, ai.state != .idle, !ai.hoverStatusLine.isEmpty {
+                return "\(title)\n\(ai.hoverStatusLine)"
+            }
+            return title
+        }
         return label
     }
 
@@ -140,12 +160,17 @@ final class BarButton: NSButton {
             if oldValue.label != item.label {
                 setAccessibilityLabel(item.label)
             }
+            if oldValue.aiActivity != item.aiActivity || oldValue.badge != item.badge || oldValue.isFolder != item.isFolder || oldValue.iconOnly != item.iconOnly {
+                updateAIPulseLayer()
+            }
             needsDisplay = true
         }
     }
-    var compact = false { didSet { if compact != oldValue { needsDisplay = true } } }
-    var preview: [NSImage] = [] { didSet { if oldValue != preview { needsDisplay = true } } }
-    var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
+    var compact = false { didSet { if compact != oldValue { updateAIPulseLayer(); needsDisplay = true } } }
+    var preview: [NSImage] = [] { didSet { if oldValue != preview { updateAIPulseLayer(); needsDisplay = true } } }
+    var hovering = false { didSet { if oldValue != hovering { updateAIPulseLayer(); needsDisplay = true } } }
+    private var aiPulseHalo: CALayer?
+    private var aiPulseCore: CALayer?
     private var tracking: NSTrackingArea?
     private var start: CGPoint?
     private var ungroupPressed: BarItem.ID?
@@ -175,7 +200,14 @@ final class BarButton: NSButton {
         toolTip = item.isFolder ? nil : item.toolTip
         target = self
         action = #selector(clicked)
+        wantsLayer = true
         updateGroupAction()
+        updateAIPulseLayer()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutAIPulseLayer()
     }
 
     private func updateGroupAction() {
@@ -454,14 +486,113 @@ final class BarButton: NSButton {
         let end = compact || item.iconOnly || item.isFolder ? bounds.maxX : min(41, bounds.maxX)
         let outer = CGRect(x: max(0, end - width), y: isFlipped ? 0 : bounds.height - height,
                            width: min(width, bounds.width), height: height)
-        fill(outer, height / 2, .white.withAlphaComponent(0.8))
+        if item.badgeAttention {
+            let glow = outer.insetBy(dx: -2, dy: -2)
+            fill(glow, glow.height / 2, NSColor.systemRed.withAlphaComponent(0.32))
+        }
+        fill(outer, height / 2, .white.withAlphaComponent(0.85))
         let inner = outer.insetBy(dx: 0.6, dy: 0.6)
         fill(inner, inner.height / 2, NSColor(srgbRed: 0.91, green: 0.14, blue: 0.19, alpha: 1))
         text(badge, outer, font, .white, centered: true)
     }
 
+    private func aiIndicatorCenter() -> CGPoint {
+        let iconOnly = compact || item.iconOnly || item.isFolder
+        let hasUnreadBadge = item.badge != nil
+        let yTop: CGFloat = isFlipped ? 6.5 : bounds.height - 6.5
+        if hasUnreadBadge {
+            let xLeft: CGFloat = iconOnly ? 6.5 : max(6.5, BarItem.captionInset + 1)
+            return CGPoint(x: xLeft, y: yTop)
+        }
+        let end = iconOnly ? bounds.maxX : min(41, bounds.maxX)
+        return CGPoint(x: max(6.5, end - 6.5), y: yTop)
+    }
+
+    private func updateAIPulseLayer() {
+        let shouldPulse = item.aiActivity?.state == .working && preview.isEmpty && !(item.isFolder && hovering)
+        guard shouldPulse else {
+            aiPulseHalo?.removeAllAnimations()
+            aiPulseHalo?.removeFromSuperlayer()
+            aiPulseCore?.removeFromSuperlayer()
+            aiPulseHalo = nil
+            aiPulseCore = nil
+            return
+        }
+        if aiPulseHalo == nil {
+            wantsLayer = true
+            let halo = CALayer()
+            halo.backgroundColor = AIActivityState.working.tintColor.withAlphaComponent(0.42).cgColor
+            let core = CALayer()
+            core.backgroundColor = AIActivityState.working.tintColor.cgColor
+            core.borderColor = NSColor.white.withAlphaComponent(0.92).cgColor
+            core.borderWidth = 1.2
+            layer?.addSublayer(halo)
+            layer?.addSublayer(core)
+            aiPulseHalo = halo
+            aiPulseCore = core
+
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.85
+            scale.toValue = 1.85
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = 0.85
+            opacity.toValue = 0.0
+            let group = CAAnimationGroup()
+            group.animations = [scale, opacity]
+            group.duration = 1.65
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.isRemovedOnCompletion = false
+            halo.add(group, forKey: "aiPulse")
+        }
+        layoutAIPulseLayer()
+    }
+
+    private func layoutAIPulseLayer() {
+        guard let halo = aiPulseHalo, let core = aiPulseCore, bounds.width > 0, bounds.height > 0 else { return }
+        let center = aiIndicatorCenter()
+        let coreSize: CGFloat = compact ? 7.5 : 8.5
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        halo.bounds = CGRect(x: 0, y: 0, width: coreSize, height: coreSize)
+        halo.position = center
+        halo.cornerRadius = coreSize / 2
+        core.bounds = CGRect(x: 0, y: 0, width: coreSize, height: coreSize)
+        core.position = center
+        core.cornerRadius = coreSize / 2
+        CATransaction.commit()
+    }
+
+    private func drawAIActivity() {
+        guard let ai = item.aiActivity, ai.state != .idle, preview.isEmpty, !(item.isFolder && hovering) else { return }
+        if ai.state == .working {
+            layoutAIPulseLayer()
+            return
+        }
+        let center = aiIndicatorCenter()
+        let size: CGFloat = compact || !item.iconOnly ? 13 : 15
+        let outer = CGRect(
+            x: max(0, min(bounds.width - size, center.x - size / 2)),
+            y: max(0, min(bounds.height - size, center.y - size / 2)),
+            width: size,
+            height: size
+        )
+        let color = ai.state.tintColor
+        let glow = outer.insetBy(dx: -2, dy: -2)
+        fill(glow, glow.height / 2, color.withAlphaComponent(ai.state == .needsInput ? 0.34 : 0.24))
+        fill(outer, size / 2, .white.withAlphaComponent(0.90))
+        let inner = outer.insetBy(dx: 0.7, dy: 0.7)
+        fill(inner, inner.height / 2, color)
+        let glyph = ai.state == .needsInput ? "!" : "✓"
+        let font = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .bold)
+        text(glyph, outer, font, .white, centered: true)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        defer { drawBadge() }
+        defer {
+            drawBadge()
+            drawAIActivity()
+        }
         let accent = NSColor.controlAccentColor
         let offset: CGFloat = isHighlighted ? 0.13 : hovering ? 0.075 : 0
         switch item.id {

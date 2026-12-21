@@ -12,13 +12,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let dock = DockMode()
     private let updates = AppUpdates()
     private let badges = DockBadges()
+    private let aiActivity = AIActivityMonitor()
     private let trash = TrashMonitor()
     private let switcher = WindowSwitcher()
     private let switcherHotKey = GlobalHotKey()
+    private let launchAtLogin = LaunchAtLogin()
+    private let exposeClose = ExposeCloseController()
+    private var monitorAIActivity = !UserDefaults.standard.bool(forKey: "disableAIActivity")
+    private var aiHookCopied = false
     private var hoverPreview = !UserDefaults.standard.bool(forKey: "disableHoverPreview")
     private var showTrash = !UserDefaults.standard.bool(forKey: "hideTrash")
     private var showDesktopButton = !UserDefaults.standard.bool(forKey: "hideShowDesktop")
     private var switcherHotKeyEnabled = !UserDefaults.standard.bool(forKey: "disableSwitcherHotKey")
+    private var switcherCombo = HotKeyCombo.load()
+    private var exposeRightClickClose = !UserDefaults.standard.bool(forKey: "disableExposeRightClickClose")
     private var desktopHidden: [UInt32: [UUID]] = [:]
     private var _drawer: Drawer?
     private var drawer: Drawer {
@@ -123,11 +130,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.setPreciseFocus(preciseFocus)
         badges.changed = { [weak self] in self?.scheduleRender() }
         badges.start(mirrorBadges)
+        aiActivity.changed = { [weak self] in self?.scheduleRender() }
+        aiActivity.start(monitorAIActivity)
         trash.onChange = { [weak self] in self?.scheduleRender() }
         if showTrash { trash.start() }
         switcher.reloadEntries = { [weak self] in self?.switcherEntries() ?? [] }
         switcher.onAction = { [weak self] action in self?.handleSwitcherAction(action) }
         updateSwitcherHotKey()
+        exposeClose.didCloseWindow = { [weak self] pid in
+            self?.index.refresh(pid: pid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                MainActor.assumeIsolated { self?.index.refresh(pid: pid) }
+            }
+        }
+        exposeClose.start(exposeRightClickClose)
         appearanceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.rebuildPanels() }
@@ -156,7 +172,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.index.reconcile()
                     if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                         self.index.refresh(pid: app.processIdentifier)
+                        if note.name == NSWorkspace.didActivateApplicationNotification {
+                            let bundleIDs = app.bundleIdentifier.map { [$0] } ?? []
+                            let urls = app.bundleURL.map { [$0] } ?? []
+                            let names = app.localizedName.map { [$0] } ?? []
+                            self.badges.markSeen(urls: urls, names: names)
+                            self.aiActivity.markSeen(bundleIDs: bundleIDs, urls: urls, names: names)
+                        }
                     }
+                    self.badges.refresh()
+                    self.aiActivity.refresh()
                     self.scheduleRender()
                 }
             })
@@ -281,7 +306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTimer?.invalidate()
         labelTimer?.invalidate()
         badges.start(false)
+        aiActivity.start(false)
         trash.stop()
+        exposeClose.stop()
         switcherHotKey.unregister()
         switcher.dismiss()
         if let appearanceObserver { NSWorkspace.shared.notificationCenter.removeObserver(appearanceObserver) }
@@ -300,8 +327,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 MainActor.assumeIsolated { self?.scheduleRender() }
             }
         }
-        if index.trusted != previouslyTrusted, settings?.isVisible == true {
-            refreshSettings()
+        if index.trusted != previouslyTrusted {
+            exposeClose.start(exposeRightClickClose)
+            if settings?.isVisible == true { refreshSettings() }
         }
     }
 
@@ -447,8 +475,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func render() {
         let displays = panels.map(\.display)
-        let pins = launcher.visiblePins.map {
-            BarItem(id: .pin($0), title: launcher.name($0), icon: launcher.icon($0), badge: badges.badge(for: [$0]))
+        let pins = launcher.visiblePins.map { url in
+            let name = launcher.name(url)
+            let newBadge = badges.newBadge(for: [url], names: [name])
+            let suffix = badges.tooltipSuffix(for: [url], names: [name])
+            let ai = aiActivity.activity(urls: [url], names: [name])
+            return BarItem(id: .pin(url), title: name, icon: launcher.icon(url),
+                           help: suffix.map { "\(name) · \($0)" } ?? "",
+                           badge: newBadge, badgeAttention: newBadge != nil, aiActivity: ai)
         }
         let windows = index.windows
         if index.trusted {
@@ -487,6 +521,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        badges.ingestWindowTitles(windows.map { w in
+            let app = apps[w.pid]
+            return (url: app?.bundleURL, appName: app?.localizedName ?? "", title: w.title, isActive: app?.isActive == true)
+        })
         legacy = legacy.filter { id in
             guard let w = windows.first(where: { $0.id == id }) else { return false }
             return legacyHidden.contains(id) ? apps[w.pid]?.isHidden == true : w.minimized
@@ -518,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.discardClosed(keeping: windows)
         let entries = Dictionary(uniqueKeysWithValues: zip(windows, titles).map { ($0.id, ($0, $1)) })
         for (i, panel) in panels.enumerated() {
-            panel.drawerBadge = badges.badge(for: launcher.drawer)
+            panel.drawerBadge = badges.newBadge(for: launcher.drawer, names: launcher.drawer.map(launcher.name))
             let tasks: [BarItem]
             if index.trusted {
                 tasks = order.slots.compactMap { slot in
@@ -527,8 +565,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     guard let (first, title) = members.first else { return nil }
                     let urls = members.compactMap { apps[$0.0.pid]?.bundleURL }
+                    let memberNames = members.compactMap { apps[$0.0.pid]?.localizedName }
+                    let memberBundleIDs = members.compactMap { apps[$0.0.pid]?.bundleIdentifier }
                     if !slot.isGroup, let url = urls.first, launcher.inDrawer(url) { return nil }
-                    let badge = badges.badge(for: urls)
+                    let badge = badges.newBadge(for: urls, names: memberNames)
+                    let badgeAttention = badge != nil
+                    let ai = aiActivity.activity(bundleIDs: memberBundleIDs, urls: urls, names: memberNames)
                     let icons = members.map { window, _ in
                         apps[window.pid]?.bundleURL.map(launcher.icon) ?? Self.fallbackIcon
                     }
@@ -552,21 +594,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        help: hint.joined(separator: "\n"), active: active && !minimized, minimized: minimized,
                                        members: images, partiallyMinimized: count > 0 && !minimized,
                                        canJoinGroup: all.count == slot.members.count, windowKeys: identifier,
-                                       badge: badge, applications: urls)
+                                       badge: badge, badgeAttention: badgeAttention, aiActivity: ai, applications: urls)
                     }
                     return BarItem(id: .task(slot.id), title: title, icon: icons.first,
                                    help: name == title ? title : "\(name)\n\(title)", active: active && !minimized,
                                    minimized: minimized, canJoinGroup: first.available && !first.fullScreen,
-                                   windowKeys: identifier, caption: captions[first.id] ?? .icon, badge: badge, applications: urls)
+                                   windowKeys: identifier, caption: captions[first.id] ?? .icon,
+                                   badge: badge, badgeAttention: badgeAttention, aiActivity: ai, applications: urls)
                 }
             } else {
                 tasks = index.apps.filter { app in
                     app.bundleURL.map(launcher.inDrawer) != true
                 }.map { app in
-                    BarItem(id: .app(app.processIdentifier), title: app.localizedName ?? "应用",
-                            icon: app.bundleURL.map(launcher.icon), active: app.isActive, minimized: app.isHidden,
-                            caption: titleMode == .always ? .original : .icon,
-                            applications: [app.bundleURL].compactMap { $0 })
+                    let urls = [app.bundleURL].compactMap { $0 }
+                    let names = [app.localizedName].compactMap { $0 }
+                    let bundleIDs = [app.bundleIdentifier].compactMap { $0 }
+                    let ai = aiActivity.activity(bundleIDs: bundleIDs, urls: urls, names: names)
+                    return BarItem(id: .app(app.processIdentifier), title: app.localizedName ?? "应用",
+                                   icon: app.bundleURL.map(launcher.icon), active: app.isActive, minimized: app.isHidden,
+                                   caption: titleMode == .always ? .original : .icon,
+                                   aiActivity: ai, applications: urls)
                 }
             }
             let trashItem: BarItem? = showTrash ? BarItem(
@@ -695,7 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let pids = Set(index.apps.filter { $0.bundleURL?.path == url.path }.map(\.processIdentifier))
             let icon = launcher.icon(url)
             let name = launcher.name(url)
-            let badge = badges.badge(for: [url])
+            let badge = badges.newBadge(for: [url], names: [launcher.name(url)])
             let tasks = order.slots.compactMap { slot -> (UUID, TrackedWindow)? in
                 guard !slot.isGroup, let id = slot.members.first,
                       let window = index.windows.first(where: { $0.id == id && pids.contains($0.pid) }) else { return nil }
@@ -787,16 +834,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func item(_ url: URL) -> SettingsState.Item {
             SettingsState.Item(id: url, name: launcher.name(url), icon: launcher.icon(url))
         }
+        launchAtLogin.refresh()
         let next = SettingsState(
             compact: compact, titles: titleMode, badges: mirrorBadges,
+            aiActivity: monitorAIActivity, aiHookCopied: aiHookCopied,
             hoverPreview: hoverPreview, showTrash: showTrash, showDesktop: showDesktopButton,
             glass: !UserDefaults.standard.bool(forKey: "standardGlass"), supportsGlass: Glass.supportsDock,
             autoHide: autoHide, avoid: avoidMaximized, topSplit: topSplit,
-            switcherHotKey: switcherHotKeyEnabled, fast: fastSwitching,
+            switcherHotKey: switcherHotKeyEnabled, switcherCombo: switcherCombo,
+            exposeRightClickClose: exposeRightClickClose, fast: fastSwitching,
             precise: preciseFocus, supportsFocus: WindowServer.supportsFocus,
             favorites: launcher.library.showFavorites, customFavorites: launcher.library.hasCustomFavorites,
             customOrder: launcher.library.hasCustomOrder, pins: launcher.pinned.map(item), drawer: launcher.drawer.map(item),
-            dock: dock.enabled, trusted: AXIsProcessTrusted(), thumbnails: CGPreflightScreenCaptureAccess(),
+            dock: dock.enabled, launchAtLogin: launchAtLogin.isEnabled,
+            launchAtLoginNeedsApproval: launchAtLogin.needsApproval,
+            trusted: AXIsProcessTrusted(), thumbnails: CGPreflightScreenCaptureAccess(),
             automaticUpdates: updates.automatic, canCheck: updates.canCheck,
             pending: updates.pendingVersion, version: AppUpdates.version)
         if settings.model.state != next { settings.model.state = next }
@@ -825,6 +877,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mirrorBadges = value
             prefs.set(!value, forKey: "hideBadges")
             badges.start(value)
+        case .aiActivity(let value):
+            monitorAIActivity = value
+            prefs.set(!value, forKey: "disableAIActivity")
+            aiActivity.start(value)
+        case .openAIStatusDir:
+            aiActivity.openStatusDirectory()
+        case .copyAIHookScript:
+            aiActivity.copyHookSnippet()
+            aiHookCopied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.aiHookCopied = false
+                    if self?.settings?.isVisible == true { self?.refreshSettings() }
+                }
+            }
         case .hoverPreview(let value):
             hoverPreview = value
             prefs.set(!value, forKey: "disableHoverPreview")
@@ -853,6 +920,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switcherHotKeyEnabled = value
             prefs.set(!value, forKey: "disableSwitcherHotKey")
             updateSwitcherHotKey()
+        case .switcherCombo(let combo):
+            switcherCombo = combo
+            combo.save(to: prefs)
+            updateSwitcherHotKey()
+        case .resetSwitcherCombo:
+            switcherCombo = .defaultSwitcher
+            switcherCombo.save(to: prefs)
+            updateSwitcherHotKey()
+        case .exposeRightClickClose(let value):
+            exposeRightClickClose = value
+            prefs.set(!value, forKey: "disableExposeRightClickClose")
+            exposeClose.start(value)
         case .fast(let value):
             fastSwitching = value
             prefs.set(!value, forKey: "useNativeMinimize")
@@ -878,6 +957,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _drawer?.dismiss()
             launcher.store(url, inDrawer: value)
         case .dock: toggleDock()
+        case .launchAtLogin(let value): launchAtLogin.setEnabled(value)
+        case .openLoginItems: launchAtLogin.openLoginItems()
         case .accessibility: requestPermission()
         case .thumbnails: GroupPanel.requestThumbnailAccess()
         case .automaticUpdates(let value): updates.setAutomatic(value)
@@ -1006,7 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.command("搜索窗口… (⌥Space)", symbol: "magnifyingglass") { [weak self] in
+        menu.command("搜索窗口… (\(switcherCombo.displayString))", symbol: "magnifyingglass") { [weak self] in
             self?.toggleWindowSwitcher()
         }
         let desktopActive = currentPanel.map { hasRestorableDesktopWindows(on: $0.display.screenID) } ?? false
@@ -1273,8 +1354,13 @@ private extension AppDelegate {
             else if focused { detail.append("前台") }
             let icon = app.bundleURL.map(launcher.icon) ?? app.icon ?? Self.fallbackIcon
             let source = !w.available || app.isHidden || elsewhere ? nil : w.number.map { ThumbnailSource(id: id, pid: w.pid, number: $0) }
+            let ai = aiActivity.activity(
+                bundleIDs: app.bundleIdentifier.map { [$0] } ?? [],
+                urls: app.bundleURL.map { [$0] } ?? [],
+                names: app.localizedName.map { [$0] } ?? []
+            )
             return GroupEntry(id: id, title: title, detail: detail.joined(separator: " · "), image: icon,
-                              focused: focused, minimized: minimized, badge: badge, thumbnail: source)
+                              focused: focused, minimized: minimized, badge: badge, aiActivity: ai, thumbnail: source)
         }
     }
 
@@ -1435,7 +1521,7 @@ private extension AppDelegate {
 
     func updateSwitcherHotKey() {
         if switcherHotKeyEnabled {
-            switcherHotKey.register { [weak self] in
+            switcherHotKey.register(keyCode: switcherCombo.keyCode, modifiers: switcherCombo.modifiers) { [weak self] in
                 self?.toggleWindowSwitcher()
             }
         } else {
@@ -1488,6 +1574,22 @@ private extension AppDelegate {
             else if focused { badge = "前台" }
             let icon = app.bundleURL.map(launcher.icon) ?? app.icon ?? Self.fallbackIcon
             let thumb = !w.available || app.isHidden || elsewhere ? nil : w.number.map { ThumbnailSource(id: w.id, pid: w.pid, number: $0) }
+            let ai = aiActivity.activity(
+                bundleIDs: app.bundleIdentifier.map { [$0] } ?? [],
+                urls: app.bundleURL.map { [$0] } ?? [],
+                names: [appName, engName]
+            )
+            let rank: Int
+            if !focused, let state = ai?.state {
+                switch state {
+                case .needsInput: rank = -30_000 + idx
+                case .completed: rank = -20_000 + idx
+                case .working: rank = -5_000 + idx
+                case .idle: rank = idx
+                }
+            } else {
+                rank = focused ? -10_000 : idx
+            }
             list.append(SwitcherEntry(
                 id: w.id,
                 title: title,
@@ -1496,11 +1598,12 @@ private extension AppDelegate {
                 displayName: displayName,
                 detail: parts.joined(separator: " · "),
                 badge: badge,
+                aiActivity: ai,
                 icon: icon,
                 focused: focused,
                 minimized: minimized,
                 thumbnail: thumb,
-                recencyRank: focused ? -1 : idx
+                recencyRank: rank
             ))
         }
         return list.sorted { $0.recencyRank < $1.recencyRank }

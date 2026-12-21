@@ -6,6 +6,7 @@ struct WindowControls: Equatable {
     var close = false
     var minimize = false
     var zoom = false
+    var hasAnyButton: Bool { close || minimize || zoom }
     var independent: Bool { minimize || (close && zoom) }
 }
 
@@ -93,10 +94,37 @@ enum AX {
         let minimized: Bool?
         let fullScreen: Bool
         var controls = WindowControls()
+        var controlsRead = false
+        var layer: Int? = nil
+        var alpha: Double? = nil
 
         var isTask: Bool {
             guard role == kAXWindowRole else { return false }
-            if minimized != true, let frame, frame.width < 32 || frame.height < 24 { return false }
+            let protected = minimized == true || fullScreen
+            if !protected, let frame, frame.width < 32 || frame.height < 24 { return false }
+
+            if !protected {
+                if let alpha, alpha < 0.05 { return false }
+                if let layer, layer != 0 {
+                    // Tooltips, IME candidate bars, popup menus, and status overlays live above floating level (3).
+                    if layer > 3 { return false }
+                    // Floating auxiliary windows (layer 1...3, e.g. macOS CursorUIViewService input-source bubble):
+                    if title.isEmpty && controlsRead && !controls.hasAnyButton { return false }
+                    if let frame, frame.width < 160 && frame.height < 120 && !(controlsRead && controls.minimize) {
+                        return false
+                    }
+                }
+                // Tiny untitled helper surfaces even at layer 0 (e.g. 64x64 IME cursor hosts, narrow candidate strips).
+                if title.isEmpty, let frame {
+                    if frame.width < 120 && frame.height < 100 { return false }
+                    if controlsRead && !controls.hasAnyButton {
+                        if (frame.width < 160 && frame.height < 120) || frame.width < 64 || frame.height < 64 {
+                            return false
+                        }
+                    }
+                }
+            }
+
             switch subrole {
             case kAXStandardWindowSubrole, kAXDialogSubrole: return true
             case nil, kAXUnknownSubrole:
@@ -138,7 +166,8 @@ enum AX {
         return .ok(WindowInfo(role: role, subrole: attrs[1] as? String,
                               title: (attrs[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                               frame: rect(attrs[3], attrs[4]), minimized: (attrs[5] as? NSNumber)?.boolValue,
-                              fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false, controls: controls))
+                              fullScreen: (attrs[6] as? NSNumber)?.boolValue ?? false,
+                              controls: controls, controlsRead: readControls))
     }
 
     /// Read all fields in one message. A missing reply during an animation is not a closed window.
@@ -147,9 +176,11 @@ enum AX {
         return nil
     }
 
-    static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = false) -> WindowSnapshot? {
+    static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = true) -> WindowSnapshot? {
         guard let elements = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
-        var windows: [TrackedWindow] = []
+        var candidates: [(element: AXUIElement, info: WindowInfo, number: CGWindowID?)] = []
+        candidates.reserveCapacity(elements.count)
+        var needsMeta = false
         for window in elements {
             setTimeout(window)
             let info: WindowInfo
@@ -159,9 +190,27 @@ enum AX {
             case .transient: return nil
             }
             guard info.isTask else { continue }
-            windows.append(TrackedWindow(element: window, pid: pid, title: info.title, frame: info.frame,
+            let number = WindowServer.number(window)
+            if !info.fullScreen && info.minimized != true &&
+                (info.title.isEmpty || !info.controls.independent ||
+                 (info.frame.map { $0.width < 200 || $0.height < 140 } ?? false)) {
+                needsMeta = true
+            }
+            candidates.append((window, info, number))
+        }
+        let serverMeta = needsMeta ? WindowServer.meta(pid: pid) : nil
+        var windows: [TrackedWindow] = []
+        windows.reserveCapacity(candidates.count)
+        for item in candidates {
+            var info = item.info
+            if let number = item.number, let meta = serverMeta?[number] {
+                info.layer = meta.layer
+                info.alpha = meta.alpha
+            }
+            guard info.isTask else { continue }
+            windows.append(TrackedWindow(element: item.element, pid: pid, title: info.title, frame: info.frame,
                                          minimized: info.minimized ?? false, fullScreen: info.fullScreen,
-                                         number: WindowServer.number(window), controls: info.controls))
+                                         number: item.number, controls: info.controls))
         }
         return WindowSnapshot(windows: windows, focused: child(app, kAXFocusedWindowAttribute))
     }
