@@ -25,5 +25,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>WindowBar 仅在你主动允许后在时钟日历浮窗中显示和创建日程。</string>
+    <key>NSRemindersFullAccessUsageDescription</key><string>WindowBar 仅在你主动允许后在时钟日历浮窗中显示和勾选提醒事项。</string>
 </dict>
 </plist>

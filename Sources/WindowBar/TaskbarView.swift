@@ -2,9 +2,7 @@ import AppKit
 
 final class TaskbarView: NSView {
     var nativeGlass = false { didSet { needsDisplay = true } }
-    var updateAvailable = false {
-        didSet { buttons[.settings]?.item.badge = updateAvailable ? "↑" : nil }
-    }
+    var updateAvailable = false
     private var compact = false
     private var buttons: [BarItem.ID: BarButton] = [:]
     private var titlePlates: [BarItem.ID: NSView] = [:]
@@ -132,7 +130,7 @@ final class TaskbarView: NSView {
     }
 
     func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout,
-                drawerBadge: String? = nil, status: BarItem? = nil) {
+                drawerBadge: String? = nil, statusItems: [BarItem] = []) {
         guard !isDragging else { return }
         if compact != layout.compact { compact = layout.compact; needsDisplay = true }
         var used = Set<BarItem.ID>()
@@ -177,17 +175,18 @@ final class TaskbarView: NSView {
         if !overflow.isEmpty {
             place(BarItem(id: .overflow, title: "+\(overflow.count)", help: "更多窗口"), x: start, width: StripLayout.more)
         }
+        var cursor = layout.trailingStart
         if layout.drawerWidth > 0 {
             place(BarItem(id: .drawer, title: "应用抽屉", help: "应用抽屉 · 拖入窗口或固定应用以收纳", badge: drawerBadge),
-                  x: layout.trailingStart, width: layout.button)
+                  x: cursor, width: layout.button)
+            cursor += layout.drawerWidth
         }
-        let settings = layout.trailingStart + layout.drawerWidth
-        place(BarItem(id: .settings, title: "WindowBar 菜单", badge: updateAvailable ? "↑" : nil), x: settings, width: layout.button)
-        var cursor = settings + layout.button
-        if layout.statusWidth > 0, let status {
-            cursor += layout.gap
-            place(status, x: cursor, width: layout.button)
-            cursor += layout.button
+        if layout.statusCount > 0, !statusItems.isEmpty {
+            for (idx, item) in statusItems.prefix(layout.statusCount).enumerated() {
+                let w = idx < layout.statusWidths.count ? layout.statusWidths[idx] : layout.statusButton
+                place(item, x: cursor, width: w)
+                cursor += w + layout.gap
+            }
         }
         if layout.clockWidth > 0 { place(clock, x: cursor, width: layout.clockWidth) }
         for (id, button) in buttons where !used.contains(id) {

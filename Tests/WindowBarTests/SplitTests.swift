@@ -275,4 +275,15 @@ final class SplitTests: XCTestCase {
         XCTAssertEqual(pair.members, [b,a])
         XCTAssertEqual(pair.layout.boundary, 1100)
     }
+
+    func testSurfaceLayerExcludesDockAndMenuBarChrome() {
+        let range = 0...WindowServer.maxSurfaceLayer
+        XCTAssertTrue(range.contains(Int(CGWindowLevelForKey(.normalWindow))))
+        XCTAssertTrue(range.contains(Int(CGWindowLevelForKey(.floatingWindow))))
+        XCTAssertTrue(range.contains(Int(CGWindowLevelForKey(.modalPanelWindow))))
+        XCTAssertTrue(range.contains(Int(CGWindowLevelForKey(.utilityWindow))))
+        XCTAssertFalse(range.contains(Int(CGWindowLevelForKey(.dockWindow))))
+        XCTAssertFalse(range.contains(Int(CGWindowLevelForKey(.mainMenuWindow))))
+        XCTAssertFalse(range.contains(Int(CGWindowLevelForKey(.statusWindow))))
+    }
 }

@@ -13,13 +13,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let updates = AppUpdates()
     private let badges = DockBadges()
     private let systemStatus = SystemStatus()
+    private let systemMonitor = SystemMonitor()
+    private let calendarEngine = CalendarEngine()
     private var showStatus = !UserDefaults.standard.bool(forKey: "hideSystemStatus")
+    private var showMonitor = !UserDefaults.standard.bool(forKey: "hideSystemMonitor")
     private var volumeScrollAccum: CGFloat = 0
     private var _statusPanel: StatusPanel?
     private var statusPanel: StatusPanel {
         if let _statusPanel { return _statusPanel }
-        let panel = StatusPanel(monitor: systemStatus)
+        let panel = StatusPanel(status: systemStatus, monitor: systemMonitor)
         _statusPanel = panel
+        return panel
+    }
+    private var _calendarPanel: CalendarPanel?
+    private var calendarPanel: CalendarPanel {
+        if let _calendarPanel { return _calendarPanel }
+        let panel = CalendarPanel(engine: calendarEngine)
+        _calendarPanel = panel
         return panel
     }
     private var _drawer: Drawer?
@@ -102,6 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     static func main() {
+        let args = CommandLine.arguments
+        if args.count >= 2, args[1] == "--smc-fan" {
+            exit(SMCBridge.runCLI(Array(args.dropFirst(2))))
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.setActivationPolicy(.accessory)
@@ -133,10 +147,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         badges.start(mirrorBadges)
         systemStatus.onChange = { [weak self] in
             guard let self else { return }
-            self._statusPanel?.refresh()
+            self._statusPanel?.refreshStatus()
             self.scheduleRender()
         }
+        systemMonitor.onChange = { [weak self] in
+            guard let self else { return }
+            self._statusPanel?.refreshMetrics()
+            if self.showMonitor { self.scheduleRender() }
+        }
+        calendarEngine.onHolidaysChanged = { [weak self] in
+            self?.tick()
+        }
         if showStatus { systemStatus.start() }
+        if showMonitor { systemMonitor.setAmbientSampling(true) }
         appearanceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.rebuildPanels() }
@@ -273,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         labelTimer?.invalidate()
         badges.start(false)
         systemStatus.stop()
+        systemMonitor.stop()
         if let appearanceObserver { NSWorkspace.shared.notificationCenter.removeObserver(appearanceObserver) }
         index.stop()
         for token in tokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
@@ -281,12 +305,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clockChanged() { tick() }
 
+    private static let taskbarDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d EEE"
+        return f
+    }()
+
     private func tick() {
         minuteTimer?.invalidate()
         let now = Date()
         clockFormatter.timeZone = .autoupdatingCurrent
-        clock = BarItem(id: .clock, title: clockFormatter.string(from: now),
-                        help: now.formatted(date: .complete, time: .omitted) + " · 打开日历")
+        Self.taskbarDateFormatter.timeZone = .autoupdatingCurrent
+        let timeStr = clockFormatter.string(from: now)
+        let dateStr = Self.taskbarDateFormatter.string(from: now)
+            .replacingOccurrences(of: "星期", with: "周")
+        let day = Calendar.current.component(.day, from: now)
+        let lunar = ChineseCalendarHelper.lunarInfo(for: now)
+        let holidayBadge = calendarEngine.todayHolidayBadge
+        let badge = holidayBadge.map { " · \($0)" } ?? ""
+        let glyph = ClockGlyph(day: day, timeText: timeStr, dateText: dateStr,
+                               holidayBadge: holidayBadge, isOffDay: calendarEngine.todayIsOffDay)
+        clock = BarItem(id: .clock, title: timeStr,
+                        help: now.formatted(date: .complete, time: .omitted) + " · \(lunar.full)\(badge) · 点击查看日历",
+                        clockGlyph: glyph)
         scheduleRender()
         let delay = 60 - now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
         minuteTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -587,8 +629,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             applications: [app.bundleURL].compactMap { $0 })
                 }
             }
+            var trayItems: [BarItem] = []
+            if showMonitor {
+                trayItems.append(BarItem(id: .monitorStatus, title: "系统监控",
+                                         help: systemMonitor.barTooltip,
+                                         monitorGlyph: systemMonitor.barGlyph))
+            }
+            if showStatus {
+                trayItems.append(contentsOf: systemStatus.barItems)
+            }
             panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clock,
-                         compact: compact, status: showStatus ? systemStatus.barItem : nil)
+                         compact: compact, statusItems: trayItems)
         }
         refreshMembers()
         split.update(panels: panels, enabled: index.trusted && !hidden, topEnabled: topSplit)
@@ -625,27 +676,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let root = _folders?.root, right || id != .pin(root) { _folders?.dismiss() }
         if id != .launcher, _launchpad?.isVisible == true { _launchpad?.dismiss() }
         if id != .drawer, _drawer?.isVisible == true { _drawer?.dismiss() }
-        if id != .status, _statusPanel?.isVisible == true { _statusPanel?.dismiss() }
+        let isStatusItem = id == .monitorStatus || id == .netStatus || id == .audioStatus || id == .powerStatus
+        if !isStatusItem, _statusPanel?.isVisible == true { _statusPanel?.dismiss() }
+        if id != .clock, _calendarPanel?.isVisible == true { _calendarPanel?.dismiss() }
         switch id {
         case .launcher:
             launchpad.toggle(from: panel, button: button, entries: launcher.applications(running: index.apps))
         case .permission:
             requestPermission()
         case .clock:
-            if let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
-                launcher.open(calendar)
+            if right {
+                _calendarPanel?.dismiss()
+                clockMenu().above(button)
+            } else {
+                notice.dismiss()
+                calendarPanel.toggle(on: panel, at: button)
             }
         case .settings:
             let menu = NSMenu()
             populate(menu)
             menu.above(button)
-        case .status:
+        case .monitorStatus:
             if right {
                 _statusPanel?.dismiss()
-                statusMenu().above(button)
+                monitorMenu().above(button)
             } else {
                 notice.dismiss()
-                statusPanel.toggle(on: panel, at: button)
+                statusPanel.toggle(.monitor, on: panel, at: button)
+            }
+        case .netStatus:
+            if right {
+                _statusPanel?.dismiss()
+                networkMenu().above(button)
+            } else {
+                notice.dismiss()
+                statusPanel.toggle(.network, on: panel, at: button)
+            }
+        case .audioStatus:
+            if right {
+                _statusPanel?.dismiss()
+                audioMenu().above(button)
+            } else {
+                notice.dismiss()
+                statusPanel.toggle(.audio, on: panel, at: button)
+            }
+        case .powerStatus:
+            if right {
+                _statusPanel?.dismiss()
+                powerMenu().above(button)
+            } else {
+                notice.dismiss()
+                statusPanel.toggle(.power, on: panel, at: button)
             }
         case .drawer:
             if right { launcher.choosePin(inDrawer: true) }
@@ -695,7 +776,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func statusMenu() -> NSMenu {
+    private func openCalendarApp() {
+        if let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
+            launcher.open(calendar)
+        }
+    }
+
+    private func clockMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.command("打开系统日历", symbol: "calendar") { [weak self] in self?.openCalendarApp() }
+        menu.command("刷新节假日与日程", symbol: "arrow.clockwise") { [weak self] in
+            self?.calendarEngine.refreshAll()
+        }
+        menu.addItem(.separator())
+        menu.command("复制当前日期时间", symbol: "doc.on.doc") {
+            let text = Date().formatted(date: .complete, time: .shortened)
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(text, forType: .string)
+        }
+        return menu
+    }
+
+    private func monitorMenu() -> NSMenu {
+        let menu = NSMenu()
+        let fans = systemMonitor.snapshot.fans
+        if let first = fans.first {
+            let rpmText = fans.map { "\($0.actualRPM)" }.joined(separator: " / ")
+            let active = FanControlPreset.matching(isManual: first.manual, targetRPM: first.targetRPM, maxRPM: first.maxRPM)
+            menu.header("风扇 \(rpmText) RPM · \(active.shortTitle)")
+            for preset in FanControlPreset.allCases {
+                let item = menu.command(preset.menuTitle, symbol: preset == .auto ? "fanblades" : nil) { [weak self] in
+                    self?.systemMonitor.applyFanPreset(preset)
+                }
+                item.state = preset == active ? .on : .off
+            }
+            menu.addItem(.separator())
+        } else {
+            menu.command("恢复风扇自动温控", symbol: "fanblades") { [weak self] in
+                self?.systemMonitor.setFanAutoAll()
+            }
+            menu.addItem(.separator())
+        }
+        let metricsMenu = NSMenu()
+        for kind in TaskbarMetricKind.allCases {
+            let item = metricsMenu.command(kind.title) { [weak self] in
+                self?.systemMonitor.toggleTaskbarMetric(kind)
+            }
+            item.state = systemMonitor.taskbarMetrics.contains(kind) ? .on : .off
+        }
+        menu.command("任务栏显示项", symbol: "dock.rectangle") { }.submenu = metricsMenu
+        menu.addItem(.separator())
+        menu.command("打开活动监视器…", symbol: "waveform.path.ecg") {
+            SystemStatus.openActivityMonitor()
+        }
+        return menu
+    }
+
+    private func networkMenu() -> NSMenu {
+        let menu = NSMenu()
+        let snap = systemStatus.snapshot
+        if snap.network.hasWiFi {
+            menu.command(snap.network.wifiOn ? "关闭 Wi-Fi" : "打开 Wi-Fi",
+                         symbol: snap.network.wifiOn ? "wifi.slash" : "wifi") { [weak self] in
+                self?.systemStatus.setWiFiPower(!snap.network.wifiOn)
+            }
+            menu.addItem(.separator())
+        }
+        menu.command("网络设置…", symbol: "network") {
+            SystemStatus.openSettings("x-apple.systempreferences:com.apple.Network-Settings.extension")
+        }
+        return menu
+    }
+
+    private func audioMenu() -> NSMenu {
         let menu = NSMenu()
         let snap = systemStatus.snapshot
         if snap.audio.canControl {
@@ -704,23 +858,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.systemStatus.toggleMute()
             }
         }
-        if snap.network.hasWiFi {
-            menu.command(snap.network.wifiOn ? "关闭 Wi-Fi" : "打开 Wi-Fi",
-                         symbol: snap.network.wifiOn ? "wifi.slash" : "wifi") { [weak self] in
-                self?.systemStatus.setWiFiPower(!snap.network.wifiOn)
+        if snap.audio.canMuteInput {
+            menu.command(snap.audio.inputMuted ? "取消麦克风静音" : "静音麦克风",
+                         symbol: snap.audio.inputMuted ? "mic.fill" : "mic.slash.fill") { [weak self] in
+                self?.systemStatus.toggleMicMute()
             }
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.command("声音设置…", symbol: "speaker.wave.2") {
             SystemStatus.openSettings("x-apple.systempreferences:com.apple.Sound-Settings.extension")
         }
-        menu.command("网络设置…", symbol: "network") {
-            SystemStatus.openSettings("x-apple.systempreferences:com.apple.Network-Settings.extension")
+        return menu
+    }
+
+    private func powerMenu() -> NSMenu {
+        let menu = NSMenu()
+        let snap = systemStatus.snapshot
+        let awake = menu.command(snap.keepAwake ? "关闭防休眠" : "开启防休眠",
+                                 symbol: snap.keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer") { [weak self] in
+            self?.systemStatus.toggleKeepAwake()
         }
+        awake.state = snap.keepAwake ? .on : .off
+        menu.command("清洁模式", symbol: "sparkles") { [weak self] in
+            self?.systemStatus.startCleaning()
+        }
+        menu.command("立即熄屏", symbol: "moon.fill") {
+            SystemStatus.sleepDisplay()
+        }
+        menu.addItem(.separator())
         if snap.battery.present {
             menu.command("电池设置…", symbol: "battery.100percent") {
                 SystemStatus.openSettings("x-apple.systempreferences:com.apple.Battery-Settings.extension")
             }
+        }
+        menu.command("活动监视器…", symbol: "waveform.path.ecg") {
+            SystemStatus.openActivityMonitor()
         }
         return menu
     }
@@ -825,7 +997,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsState.Item(id: url, name: launcher.name(url), icon: launcher.icon(url))
         }
         let next = SettingsState(
-            compact: compact, titles: titleMode, badges: mirrorBadges, showStatus: showStatus,
+            compact: compact, titles: titleMode, badges: mirrorBadges, showStatus: showStatus, showMonitor: showMonitor,
             glass: !UserDefaults.standard.bool(forKey: "standardGlass"), supportsGlass: Glass.supportsDock,
             autoHide: autoHide, avoid: avoidMaximized, topSplit: topSplit, fast: fastSwitching,
             precise: preciseFocus, supportsFocus: WindowServer.supportsFocus,
@@ -869,6 +1041,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 _statusPanel?.dismiss()
                 systemStatus.stop()
             }
+            scheduleRender()
+        case .showMonitor(let value):
+            showMonitor = value
+            prefs.set(!value, forKey: "hideSystemMonitor")
+            systemMonitor.setAmbientSampling(value)
+            if !value { _statusPanel?.dismiss() }
             scheduleRender()
         case .glass(let value):
             prefs.set(!value, forKey: "standardGlass")
@@ -1119,6 +1297,7 @@ private extension AppDelegate {
     func cancelPresentations() {
         _folders?.dismiss()
         _statusPanel?.dismiss()
+        _calendarPanel?.dismiss()
         hoverTimer?.invalidate()
         members.dismiss()
         notice.dismiss()
@@ -1225,7 +1404,8 @@ private extension AppDelegate {
                       NSEvent.pressedMouseButtons == 0, !panel.strip.isDragging, !self.members.isDragging,
                       !self.members.isKeyWindow,
                       self._drawer?.isVisible != true, self._launchpad?.isVisible != true,
-                      self._folders?.isVisible != true, self._statusPanel?.isVisible != true else { return }
+                      self._folders?.isVisible != true, self._statusPanel?.isVisible != true,
+                      self._calendarPanel?.isVisible != true else { return }
                 self.openMembers(id, on: panel, hover: true)
             }
         }
@@ -1235,7 +1415,7 @@ private extension AppDelegate {
         hoverTimer?.invalidate()
         guard let slot = order.slot(id), slot.isGroup,
               panels.contains(panel), !hidden else { return }
-        if !hover { _drawer?.dismiss(); _launchpad?.dismiss(); _folders?.dismiss(); _statusPanel?.dismiss(); split.cancelGesture() }
+        if !hover { _drawer?.dismiss(); _launchpad?.dismiss(); _folders?.dismiss(); _statusPanel?.dismiss(); _calendarPanel?.dismiss(); split.cancelGesture() }
         notice.dismiss()
         members.present(on: panel, id: id, entries: entries(for: slot, panel: panel), hover: hover)
     }

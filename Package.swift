@@ -16,9 +16,11 @@ let package = Package(
             dependencies: ["MaterialSupport", "Sparkle"],
             linkerSettings: [
                 .linkedFramework("IOKit"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreWLAN"),
+                .linkedFramework("EventKit"),
                 .linkedFramework("Network")
             ]
         ),

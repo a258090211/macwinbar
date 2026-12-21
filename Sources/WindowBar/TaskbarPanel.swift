@@ -65,22 +65,25 @@ class TaskbarPanel: NSPanel {
     }
 
     func render(pins: [BarItem], tasks: [BarItem], needsPermission: Bool, clock: BarItem,
-                compact: Bool, drawer: Bool = true, status: BarItem? = nil) {
+                compact: Bool, drawer: Bool = true, statusItems: [BarItem] = []) {
         guard !strip.isDragging else { return }
         if compact != display.compact {
             display.compact = compact
             Glass.radius(display.barRadius, on: glass)
         }
         let items = BarItem.combined(pins: pins, tasks: tasks)
+        let statusWidths = statusItems.map { $0.trayWidth(compact: compact) }
         let layout = StripLayout(screenWidth: display.visible.width,
                                  preferredWidths: items.map(\.preferredWidth), compact: compact,
-                                 permission: needsPermission, drawer: drawer, status: status != nil)
+                                 permission: needsPermission, drawer: drawer, statusCount: statusItems.count,
+                                 statusWidths: statusWidths,
+                                 clockPreferredWidth: clock.trayWidth(compact: compact))
         let bar = display.bar(width: layout.width)
         expanded = CGRect(x: bar.minX, y: display.visible.minY, width: bar.width,
                           height: bar.height + display.bottomGap)
         applyFrame()
         strip.render(tasks: items, needsPermission: needsPermission, clock: clock, layout: layout,
-                     drawerBadge: drawerBadge, status: status)
+                     drawerBadge: drawerBadge, statusItems: statusItems)
     }
 
     private func applyFrame() {

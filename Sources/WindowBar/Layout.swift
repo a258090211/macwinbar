@@ -101,22 +101,47 @@ struct StripLayout: Equatable {
     let margin: CGFloat
     let clockWidth: CGFloat
     let statusWidth: CGFloat
+    let statusButton: CGFloat
+    let statusCount: Int
+    let statusWidths: [CGFloat]
     let permissionWidth: CGFloat
     let drawerWidth: CGFloat
     static let more: CGFloat = 44
 
     init(screenWidth: CGFloat, preferredWidths: [CGFloat], compact: Bool,
-         permission: Bool, drawer: Bool = false, status: Bool = false) {
+         permission: Bool, drawer: Bool = false, statusCount requestedStatus: Int = 0,
+         statusWidths requestedStatusWidths: [CGFloat]? = nil,
+         clockPreferredWidth: CGFloat? = nil) {
         let count = preferredWidths.count
         self.compact = compact
         button = compact ? 34 : 40
         gap = 2
         margin = compact ? 6 : 7
-        clockWidth = compact || screenWidth < 620 ? 0 : 54
+        let desiredClock = clockPreferredWidth ?? 54
+        clockWidth = compact || screenWidth < 620 ? 0 : min(132, max(54, ceil(desiredClock)))
         let maxWidth = max(0, floor(min(screenWidth - 24, screenWidth * (compact ? 0.80 : 0.89))))
         drawerWidth = drawer && screenWidth >= 460 ? button + gap : 0
-        statusWidth = status && screenWidth >= 500 ? button + gap : 0
-        let trailing = button + margin + clockWidth + drawerWidth + statusWidth
+        statusButton = compact ? 28 : 32
+        let minBtn = statusButton
+        let rawCount = requestedStatusWidths?.count ?? requestedStatus
+        statusCount = rawCount > 0 && screenWidth >= 560 ? rawCount : 0
+        if statusCount > 0 {
+            let base = (requestedStatusWidths ?? Array(repeating: minBtn, count: statusCount))
+                .prefix(statusCount)
+                .map { max(minBtn, ceil($0)) }
+            let totalRaw = base.reduce(0, +) + CGFloat(statusCount) * gap
+            // Keep narrow screens from starving app slots: collapse expanded monitor strip to icon width if tight.
+            if totalRaw > screenWidth * 0.34 {
+                statusWidths = Array(repeating: statusButton, count: statusCount)
+            } else {
+                statusWidths = Array(base)
+            }
+            statusWidth = statusWidths.reduce(0, +) + CGFloat(statusCount) * gap
+        } else {
+            statusWidths = []
+            statusWidth = 0
+        }
+        let trailing = margin + clockWidth + drawerWidth + statusWidth
         let rawPermission: CGFloat = permission ? (screenWidth < 560 ? 38 : 118) : 0
         let rawDividers: CGFloat = count == 0 ? 0 : 13
         let reserve = margin + button + trailing + rawDividers * 2 + (count > 0 ? Self.more : 0)

@@ -86,13 +86,16 @@ extension WindowServer {
         }
     }
 
+    static let maxSurfaceLayer = Int(CGWindowLevelForKey(.dockWindow)) - 1
+
     static func surfaces() -> [Surface]? {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                      kCGNullWindowID) as? [[String: Any]] else { return nil }
         let selfPID = getpid()
+        let maxLayer = maxSurfaceLayer
         return rows.compactMap { row in
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != selfPID,
-                  let layer = row[kCGWindowLayer as String] as? Int, (0...25).contains(layer),
+                  let layer = row[kCGWindowLayer as String] as? Int, (0...maxLayer).contains(layer),
                   let number = row[kCGWindowNumber as String] as? CGWindowID,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: raw), frame.width > 1, frame.height > 1,

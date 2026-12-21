@@ -1,10 +1,12 @@
 import AppKit
 import AudioToolbox
+import Carbon
 import CoreAudio
 import CoreWLAN
 import Foundation
 import IOKit
 import IOKit.ps
+import IOKit.pwr_mgt
 import Network
 
 struct AudioOutputDevice: Identifiable, Equatable, Sendable {
@@ -164,6 +166,11 @@ struct AudioSnapshot: Equatable, Sendable {
     var deviceName = ""
     var deviceID: AudioDeviceID = kAudioObjectUnknown
     var outputs: [AudioOutputDevice] = []
+    var inputDeviceID: AudioDeviceID = kAudioObjectUnknown
+    var inputDeviceName = ""
+    var inputMuted = false
+    var canMuteInput = false
+    var inputs: [AudioOutputDevice] = []
 
     var percent: Int { Int((max(0, min(1, volume)) * 100).rounded()) }
 
@@ -180,10 +187,42 @@ struct AudioSnapshot: Equatable, Sendable {
     }
 }
 
+struct BrightnessSnapshot: Equatable, Sendable {
+    var available = false
+    var level: Double = 0.75
+
+    var percent: Int { Int((max(0, min(1, level)) * 100).rounded()) }
+}
+
+struct InputSourceSnapshot: Equatable, Sendable {
+    var id = ""
+    var name = ""
+    var shortLabel = "A"
+    var canCycle = false
+
+    static func badge(for id: String, name: String) -> String {
+        let lower = (id + " " + name).lowercased()
+        if lower.contains("pinyin") || name.contains("拼音") { return "拼" }
+        if lower.contains("wubi") || name.contains("五笔") { return "五" }
+        if lower.contains("shuangpin") || name.contains("双拼") { return "双" }
+        if lower.contains("scim") || lower.contains("tcim") || lower.contains("chinese") || name.contains("中文") { return "中" }
+        if lower.contains("japanese") || lower.contains("kotoeri") || name.contains("日") { return "あ" }
+        if lower.contains("korean") || name.contains("韩") { return "한" }
+        if lower.contains("abc") || lower.contains("us") || lower.contains("british") { return "A" }
+        if let first = name.trimmingCharacters(in: .whitespacesAndNewlines).first {
+            return String(first).uppercased()
+        }
+        return "A"
+    }
+}
+
 struct SystemStatusSnapshot: Equatable, Sendable {
     var battery = BatterySnapshot()
     var network = NetworkSnapshot()
     var audio = AudioSnapshot()
+    var brightness = BrightnessSnapshot()
+    var inputSource = InputSourceSnapshot()
+    var keepAwake = false
 
     var glyph: StatusGlyph {
         StatusGlyph(
@@ -195,7 +234,9 @@ struct SystemStatusSnapshot: Equatable, Sendable {
             network: network.glyph,
             volume: audio.volume,
             muted: audio.muted,
-            canControlVolume: audio.canControl
+            canControlVolume: audio.canControl,
+            micMuted: audio.inputMuted,
+            keepAwake: keepAwake
         )
     }
 
@@ -219,11 +260,15 @@ final class SystemStatus {
     private let queue = DispatchQueue(label: "local.windowbar.systemstatus", qos: .utility)
     nonisolated(unsafe) private var powerSource: CFRunLoopSource?
     nonisolated(unsafe) private var powerObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var inputObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var sleepAssertion: IOPMAssertionID = 0
     private var pathMonitor: NWPathMonitor?
     private var detailTimer: Timer?
     private var lastPath: NWPath?
+    private lazy var cleaning = CleaningOverlay()
 
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
+    private var defaultInputListener: AudioObjectPropertyListenerBlock?
     private var deviceListListener: AudioObjectPropertyListenerBlock?
     private var volumeListener: AudioObjectPropertyListenerBlock?
     private var muteListener: AudioObjectPropertyListenerBlock?
@@ -232,6 +277,8 @@ final class SystemStatus {
     deinit {
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         if let powerObserver { NotificationCenter.default.removeObserver(powerObserver) }
+        if let inputObserver { DistributedNotificationCenter.default().removeObserver(inputObserver) }
+        if sleepAssertion != 0 { IOPMAssertionRelease(sleepAssertion) }
         pathMonitor?.cancel()
     }
 
@@ -241,6 +288,7 @@ final class SystemStatus {
         installPowerMonitor()
         installNetworkMonitor()
         installAudioMonitor()
+        installInputSourceMonitor()
         refreshAll(includeDetails: panelOpen)
     }
 
@@ -249,6 +297,8 @@ final class SystemStatus {
         started = false
         detailTimer?.invalidate()
         detailTimer = nil
+        cleaning.stop()
+        releaseKeepAwake()
         if let powerSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes)
             self.powerSource = nil
@@ -256,6 +306,10 @@ final class SystemStatus {
         if let powerObserver {
             NotificationCenter.default.removeObserver(powerObserver)
             self.powerObserver = nil
+        }
+        if let inputObserver {
+            DistributedNotificationCenter.default().removeObserver(inputObserver)
+            self.inputObserver = nil
         }
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -278,8 +332,19 @@ final class SystemStatus {
         }
     }
 
-    var barItem: BarItem {
-        BarItem(id: .status, title: "系统状态", help: snapshot.tooltip, statusGlyph: snapshot.glyph)
+    var barItems: [BarItem] {
+        let g = snapshot.glyph
+        let netHelp = "\(snapshot.network.summaryText)\n点击打开快捷控制 · 右键切换网络"
+        let deviceSuffix = snapshot.audio.deviceName.isEmpty ? "" : " · \(snapshot.audio.deviceName)"
+        let micSuffix = snapshot.audio.inputMuted ? " · 麦克风已静音" : ""
+        let audioHelp = "\(snapshot.audio.summaryText)\(deviceSuffix)\(micSuffix)\n点击打开快捷控制 · 滚轮调节音量"
+        let awakeSuffix = snapshot.keepAwake ? " · 防休眠已开启" : ""
+        let powerHelp = "\(snapshot.battery.summaryText)\(awakeSuffix)\n点击打开快捷控制 · 右键电源选项"
+        return [
+            BarItem(id: .netStatus, title: "网络", help: netHelp, statusGlyph: g),
+            BarItem(id: .audioStatus, title: "声音", help: audioHelp, statusGlyph: g),
+            BarItem(id: .powerStatus, title: snapshot.battery.present ? "电池" : "控制中心", help: powerHelp, statusGlyph: g)
+        ]
     }
 
     // MARK: - Actions
@@ -345,6 +410,112 @@ final class SystemStatus {
         }
     }
 
+    func selectInput(_ id: AudioDeviceID) {
+        guard id != kAudioObjectUnknown else { return }
+        queue.async { [weak self] in
+            var target = id
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                       UInt32(MemoryLayout<AudioDeviceID>.size), &target)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.refreshAudio() }
+            }
+        }
+    }
+
+    func toggleMicMute() {
+        let device = snapshot.audio.inputDeviceID
+        guard device != kAudioObjectUnknown, snapshot.audio.canMuteInput else { return }
+        let nextMuted = !snapshot.audio.inputMuted
+        queue.async { [weak self] in
+            Self.writeInputMute(nextMuted, on: device)
+            let audio = Self.readAudio(includeOutputs: true)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.updateAudio(audio) }
+            }
+        }
+    }
+
+    func setBrightness(_ value: Double) {
+        let clamped = Float(max(0.02, min(1, value)))
+        guard snapshot.brightness.available else { return }
+        var next = snapshot
+        next.brightness.level = Double(clamped)
+        commit(next)
+        queue.async {
+            Self.writeBrightness(clamped)
+        }
+    }
+
+    func toggleKeepAwake() {
+        if sleepAssertion != 0 {
+            releaseKeepAwake()
+        } else {
+            var id: IOPMAssertionID = 0
+            let result = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypeNoDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "WindowBar 防休眠" as CFString,
+                &id
+            )
+            if result == kIOReturnSuccess {
+                sleepAssertion = id
+                var next = snapshot
+                next.keepAwake = true
+                commit(next)
+            }
+        }
+    }
+
+    private func releaseKeepAwake() {
+        if sleepAssertion != 0 {
+            IOPMAssertionRelease(sleepAssertion)
+            sleepAssertion = 0
+        }
+        if snapshot.keepAwake {
+            var next = snapshot
+            next.keepAwake = false
+            commit(next)
+        }
+    }
+
+    func cycleInputSource() {
+        let list = Self.selectableInputSources()
+        guard list.count > 1 else { return }
+        let currentID = snapshot.inputSource.id
+        let nextIndex: Int
+        if let idx = list.firstIndex(where: { $0.id == currentID }) {
+            nextIndex = (idx + 1) % list.count
+        } else {
+            nextIndex = 0
+        }
+        TISSelectInputSource(list[nextIndex].source)
+        refreshInputSource()
+    }
+
+    func startCleaning() {
+        cleaning.start()
+    }
+
+    static func sleepDisplay() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+            task.arguments = ["displaysleepnow"]
+            try? task.run()
+        }
+    }
+
+    static func openActivityMonitor() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor") {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        }
+    }
+
     func setWiFiPower(_ on: Bool) {
         let path = lastPath
         queue.async { [weak self] in
@@ -367,10 +538,12 @@ final class SystemStatus {
 
     private func refreshAll(includeDetails: Bool) {
         let path = lastPath
+        let inputSrc = Self.readInputSource()
         queue.async { [weak self] in
             let battery = Self.readBattery(includeDetails: includeDetails)
             let network = Self.readNetwork(path: path)
             let audio = Self.readAudio(includeOutputs: includeDetails)
+            let brightness = Self.readBrightness()
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.started else { return }
@@ -378,11 +551,21 @@ final class SystemStatus {
                     next.battery = battery
                     next.network = network
                     next.audio = audio
+                    next.brightness = brightness
+                    next.inputSource = inputSrc
+                    next.keepAwake = self.sleepAssertion != 0
                     self.attachDeviceListeners(to: audio.deviceID)
                     self.commit(next)
                 }
             }
         }
+    }
+
+    private func refreshInputSource() {
+        guard started else { return }
+        var next = snapshot
+        next.inputSource = Self.readInputSource()
+        commit(next)
     }
 
     private func refreshBattery() {
@@ -592,6 +775,22 @@ final class SystemStatus {
         }
         deviceListListener = listBlock
         AudioObjectAddPropertyListenerBlock(system, &listAddr, queue, listBlock)
+
+        var inputAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let inputBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.panelOpen else { return }
+                    self.refreshAudio()
+                }
+            }
+        }
+        defaultInputListener = inputBlock
+        AudioObjectAddPropertyListenerBlock(system, &inputAddr, queue, inputBlock)
     }
 
     private func attachDeviceListeners(to device: AudioDeviceID) {
@@ -672,18 +871,73 @@ final class SystemStatus {
             AudioObjectRemovePropertyListenerBlock(system, &addr, queue, deviceListListener)
             self.deviceListListener = nil
         }
+        if let defaultInputListener {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(system, &addr, queue, defaultInputListener)
+            self.defaultInputListener = nil
+        }
     }
 
-    nonisolated private static func defaultOutputDevice() -> AudioDeviceID {
+    nonisolated private static func defaultDevice(selector: AudioObjectPropertySelector) -> AudioDeviceID {
         var device = AudioDeviceID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device)
         return status == noErr ? device : kAudioObjectUnknown
+    }
+
+    nonisolated private static func defaultOutputDevice() -> AudioDeviceID {
+        defaultDevice(selector: kAudioHardwarePropertyDefaultOutputDevice)
+    }
+
+    nonisolated private static func defaultInputDevice() -> AudioDeviceID {
+        defaultDevice(selector: kAudioHardwarePropertyDefaultInputDevice)
+    }
+
+    nonisolated private static func canMuteInput(on device: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        return AudioObjectHasProperty(device, &addr)
+            && AudioObjectIsPropertySettable(device, &addr, &settable) == noErr
+            && settable.boolValue
+    }
+
+    nonisolated private static func readInputMute(on device: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(device, &addr) else { return false }
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &muted) == noErr && muted != 0
+    }
+
+    nonisolated private static func writeInputMute(_ muted: Bool, on device: AudioDeviceID) {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(device, &addr),
+              AudioObjectIsPropertySettable(device, &addr, &settable) == noErr,
+              settable.boolValue else { return }
+        var val: UInt32 = muted ? 1 : 0
+        AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &val)
     }
 
     nonisolated private static func readVolume(on device: AudioDeviceID) -> Float? {
@@ -781,10 +1035,10 @@ final class SystemStatus {
         }
     }
 
-    nonisolated private static func hasOutputStreams(_ device: AudioDeviceID) -> Bool {
+    nonisolated private static func hasStreams(_ device: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeOutput,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
@@ -800,18 +1054,27 @@ final class SystemStatus {
         var snap = AudioSnapshot()
         let def = defaultOutputDevice()
         snap.deviceID = def
-        guard def != kAudioObjectUnknown else {
-            snap.canControl = false
-            return snap
-        }
-        snap.deviceName = deviceName(def)
-        if let vol = readVolume(on: def) {
-            snap.volume = Double(vol)
-            snap.canControl = true
+        if def != kAudioObjectUnknown {
+            snap.deviceName = deviceName(def)
+            if let vol = readVolume(on: def) {
+                snap.volume = Double(vol)
+                snap.canControl = true
+            } else {
+                snap.canControl = false
+            }
+            snap.muted = readMute(on: def)
         } else {
             snap.canControl = false
         }
-        snap.muted = readMute(on: def)
+
+        let defIn = defaultInputDevice()
+        snap.inputDeviceID = defIn
+        if defIn != kAudioObjectUnknown {
+            snap.inputDeviceName = deviceName(defIn)
+            snap.canMuteInput = canMuteInput(on: defIn)
+            snap.inputMuted = snap.canMuteInput && readInputMute(on: defIn)
+        }
+
         if includeOutputs {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDevices,
@@ -825,14 +1088,109 @@ final class SystemStatus {
                 var ids = [AudioDeviceID](repeating: 0, count: count)
                 if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr {
                     snap.outputs = ids.compactMap { id in
-                        guard hasOutputStreams(id) else { return nil }
+                        guard hasStreams(id, scope: kAudioDevicePropertyScopeOutput) else { return nil }
                         let name = deviceName(id)
                         guard !name.isEmpty else { return nil }
                         return AudioOutputDevice(id: id, name: name, symbol: deviceSymbol(id, name: name), isDefault: id == def)
+                    }
+                    snap.inputs = ids.compactMap { id in
+                        guard hasStreams(id, scope: kAudioDevicePropertyScopeInput) else { return nil }
+                        let name = deviceName(id)
+                        guard !name.isEmpty else { return nil }
+                        return AudioOutputDevice(id: id, name: name, symbol: "mic", isDefault: id == defIn)
                     }
                 }
             }
         }
         return snap
+    }
+
+    // MARK: - Built-in Display Brightness (optional, dynamic lookup)
+
+    private typealias GetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetBrightnessFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
+
+    nonisolated(unsafe) private static let displayServicesHandle: UnsafeMutableRawPointer? = dlopen(
+        "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
+        RTLD_LAZY
+    )
+    nonisolated private static let getBrightnessFn: GetBrightnessFn? = {
+        guard let h = displayServicesHandle, let sym = dlsym(h, "DisplayServicesGetBrightness") else { return nil }
+        return unsafeBitCast(sym, to: GetBrightnessFn.self)
+    }()
+    nonisolated private static let setBrightnessFn: SetBrightnessFn? = {
+        guard let h = displayServicesHandle, let sym = dlsym(h, "DisplayServicesSetBrightness") else { return nil }
+        return unsafeBitCast(sym, to: SetBrightnessFn.self)
+    }()
+
+    nonisolated private static func builtinDisplayID() -> CGDirectDisplayID? {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return nil }
+        return displays.prefix(Int(count)).first { CGDisplayIsBuiltin($0) != 0 }
+    }
+
+    nonisolated private static func readBrightness() -> BrightnessSnapshot {
+        guard let display = builtinDisplayID(), let getFn = getBrightnessFn, setBrightnessFn != nil else {
+            return BrightnessSnapshot(available: false, level: 0)
+        }
+        var level: Float = 0
+        guard getFn(display, &level) == 0 else { return BrightnessSnapshot(available: false, level: 0) }
+        return BrightnessSnapshot(available: true, level: Double(max(0, min(1, level))))
+    }
+
+    nonisolated private static func writeBrightness(_ level: Float) {
+        guard let display = builtinDisplayID(), let setFn = setBrightnessFn else { return }
+        _ = setFn(display, level)
+    }
+
+    // MARK: - Input Source (Carbon TIS, main thread only)
+
+    private func installInputSourceMonitor() {
+        inputObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshInputSource() }
+        }
+    }
+
+    private static func tisString(_ source: TISInputSource, _ key: CFString) -> String {
+        guard let raw = TISGetInputSourceProperty(source, key) else { return "" }
+        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+    }
+
+    private static func selectableInputSources() -> [(id: String, name: String, source: TISInputSource)] {
+        let filter: [CFString: Any] = [
+            kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource as Any,
+            kTISPropertyInputSourceIsSelectCapable: true,
+            kTISPropertyInputSourceIsEnabled: true
+        ]
+        guard let raw = TISCreateInputSourceList(filter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource] else {
+            return []
+        }
+        return raw.compactMap { src in
+            let id = tisString(src, kTISPropertyInputSourceID)
+            let name = tisString(src, kTISPropertyLocalizedName)
+            guard !id.isEmpty else { return nil }
+            return (id, name, src)
+        }
+    }
+
+    private static func readInputSource() -> InputSourceSnapshot {
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
+            return InputSourceSnapshot()
+        }
+        let id = tisString(current, kTISPropertyInputSourceID)
+        let name = tisString(current, kTISPropertyLocalizedName)
+        let count = selectableInputSources().count
+        return InputSourceSnapshot(
+            id: id,
+            name: name,
+            shortLabel: InputSourceSnapshot.badge(for: id, name: name),
+            canCycle: count > 1
+        )
     }
 }
