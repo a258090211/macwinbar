@@ -13,7 +13,6 @@ fw="$app/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp Support/Info.plist "$app/Contents/Info.plist"
 cp "$bin/WindowBar" "$exe"
-swiftc -O -target arm64-apple-macos14.0 Support/windowbar-fan-ctl.swift -o "$app/Contents/Resources/windowbar-fan-ctl"
 swift Support/Icon.swift "$tmp/WindowBar.iconset"
 iconutil -c icns "$tmp/WindowBar.iconset" -o "$app/Contents/Resources/WindowBar.icns"
 
@@ -40,7 +39,7 @@ else
     sign+=(--timestamp=none)
 fi
 base="$fw/Versions/Current"
-for item in "$app/Contents/Resources/windowbar-fan-ctl" "$base"/XPCServices/*.xpc "$base/Updater.app" "$base/Autoupdate" "$fw" "$app"; do
+for item in "$base"/XPCServices/*.xpc "$base/Updater.app" "$base/Autoupdate" "$fw" "$app"; do
     "${sign[@]}" "$item"
 done
 codesign --verify --deep --strict "$app"

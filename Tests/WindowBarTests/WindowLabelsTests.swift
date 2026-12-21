@@ -93,13 +93,13 @@ final class WindowLabelsTests: XCTestCase {
         let wide = StripLayout(screenWidth: 1920, preferredWidths: desired,
                                compact: false, permission: false, drawer: true)
         XCTAssertEqual(wide.widths, desired)
-        let narrow = StripLayout(screenWidth: 900, preferredWidths: desired,
+        let narrow = StripLayout(screenWidth: 780, preferredWidths: desired,
                                  compact: false, permission: false, drawer: true)
         XCTAssertEqual(narrow.overflow, 0)
         XCTAssertEqual(Array(narrow.widths.prefix(4)), [40, 72, 48, 104])
         XCTAssertEqual(narrow.widths[4], narrow.widths[5])
         XCTAssertLessThan(narrow.widths[4], 196)
-        XCTAssertLessThanOrEqual(narrow.width, 801)
+        XCTAssertLessThanOrEqual(narrow.width, 694)
     }
 
     func testDefaultsAndExplicitOldPreference() {

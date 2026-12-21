@@ -31,13 +31,15 @@ struct SettingsState: Equatable {
     var compact = false
     var titles = TitleMode.automatic
     var badges = true
-    var showStatus = true
-    var showMonitor = true
+    var hoverPreview = true
+    var showTrash = true
+    var showDesktop = true
     var glass = true
     var supportsGlass = true
     var autoHide = false
     var avoid = false
     var topSplit = true
+    var switcherHotKey = true
     var fast = true
     var precise = true
     var supportsFocus = true
@@ -56,8 +58,8 @@ struct SettingsState: Equatable {
 }
 
 enum SettingsAction {
-    case compact(Bool), titles(TitleMode), badges(Bool), showStatus(Bool), showMonitor(Bool), glass(Bool), autoHide(Bool)
-    case avoid(Bool), topSplit(Bool), fast(Bool), precise(Bool)
+    case compact(Bool), titles(TitleMode), badges(Bool), hoverPreview(Bool), showTrash(Bool), showDesktop(Bool), glass(Bool), autoHide(Bool)
+    case avoid(Bool), topSplit(Bool), switcherHotKey(Bool), fast(Bool), precise(Bool)
     case favorites(Bool), resetFavorites, resetOrder
     case pinApp, pinFolder, addToDrawer, open(URL), unpin(URL), store(URL, Bool)
     case dock, accessibility, thumbnails, automaticUpdates(Bool), checkUpdates
@@ -235,9 +237,10 @@ private struct SettingsView: View {
         }
         Section("外观与显示") {
             option("自动隐藏任务栏", "将指针移到屏幕底部时显示。", \.autoHide, SettingsAction.autoHide)
+            option("单窗口悬停预览", "指针停留在任务栏窗口图标上时显示实时缩略图与快捷操作。", \.hoverPreview, SettingsAction.hoverPreview)
             option("显示程序坞角标", "在应用和窗口组图标上同步未读数量。", \.badges, SettingsAction.badges)
-            option("显示系统状态图标", "在任务栏右侧显示网络、声音与电池，点击各自展开独立浮窗。", \.showStatus, SettingsAction.showStatus)
-            option("显示系统监控图标", "查看 CPU、内存、实时网速、芯片温度与风扇转速控制。", \.showMonitor, SettingsAction.showMonitor)
+            option("显示废纸篓", "在任务栏右侧显示原生废纸篓，支持拖入删除与右键清倒。", \.showTrash, SettingsAction.showTrash)
+            option("显示「显示桌面」按钮", "在任务栏最右侧一键收起或恢复当前屏幕窗口。", \.showDesktop, SettingsAction.showDesktop)
             if state.supportsGlass {
                 option("程序坞玻璃", "使用系统程序坞风格的透明材质。", \.glass, SettingsAction.glass)
             }
@@ -252,6 +255,7 @@ private struct SettingsView: View {
                    \.avoid, SettingsAction.avoid)
         }
         Section("窗口切换") {
+            option("窗口搜索快捷键（⌥Space）", "随时按 Option + Space 呼出跨屏窗口模糊搜索切换器。", \.switcherHotKey, SettingsAction.switcherHotKey)
             option("快速收起", "并行处理多个应用，缩短收起整组窗口的等待时间。", \.fast, SettingsAction.fast)
             if state.supportsFocus {
                 option("精准窗口激活", "切换应用时优先把选中的窗口带到最前面。", \.precise, SettingsAction.precise)
@@ -314,7 +318,7 @@ private struct SettingsView: View {
                 Button(state.dock ? "恢复系统程序坞" : "替代系统程序坞…") { model.send(.dock) }
             } label: {
                 label(state.dock ? "正在使用 WindowBar" : "保留系统程序坞",
-                      state.dock ? "正常退出时自动还原。" : "仅在 WindowBar 运行期间隐藏系统程序坞。")
+                      state.dock ? "退出时会提示是否恢复系统程序坞。" : "在启用期间隐藏系统程序坞，可随时恢复。")
             }
         }
         Section("隐私与权限") {

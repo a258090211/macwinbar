@@ -116,7 +116,7 @@ struct GroupGrid {
 
     init(count: Int, available: CGSize, previews: Bool) {
         let maximum = max(1, available.width - 20)
-        let ideal: CGFloat = previews ? 216 : 172
+        let ideal: CGFloat = previews ? (count == 1 ? 248 : 216) : (count == 1 ? 236 : 172)
         let capacity = max(1, Int((maximum + Self.gap) / (min(ideal, 164) + Self.gap)))
         columns = max(1, min(capacity, count == 4 ? 2 : 3, count))
         let gaps = CGFloat(columns - 1) * Self.gap
@@ -140,6 +140,7 @@ final class GroupCard: NSButton {
     var preview: NSImage? { didSet { needsDisplay = true } }
     var selected = false { didSet { needsDisplay = true } }
     var insertion: Bool? { didSet { needsDisplay = true } }
+    var allowDrag = true
     private var start: CGPoint?
     private var hovered = false { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
@@ -171,7 +172,7 @@ final class GroupCard: NSButton {
         isHighlighted = true
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let start, let owner else { return }
+        guard allowDrag, let start, let owner else { return }
         // A delayed drag event can be several samples behind the pointer.
         let pt = NSEvent.pressedMouseButtons & 1 != 0 ? owner.mouseLocationOutsideOfEventStream : event.locationInWindow
         if owner.isDragging || hypot(pt.x - start.x, pt.y - start.y) >= 5 {
@@ -302,7 +303,63 @@ final class GroupDragPreview: NSPanel {
 /// the same panel open, including when the pointer was released outside it.
 final class GroupPanel: NSPanel {
     enum Command {
-        case show(UUID), extract(UUID), reorder(UUID, UUID, Bool), drop(UUID, UUID, DropAction)
+        case show(UUID), close(UUID), minimize(UUID), arrange(UUID, Placement)
+        case extract(UUID), reorder(UUID, UUID, Bool), drop(UUID, UUID, DropAction)
+    }
+
+    private final class QuickIconButton: NSButton {
+        private let run: () -> Void
+        private let destructive: Bool
+        private var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
+        private var tracking: NSTrackingArea?
+
+        init(symbol: String, tip: String, destructive: Bool = false, run: @escaping () -> Void) {
+            self.run = run
+            self.destructive = destructive
+            super.init(frame: .zero)
+            isBordered = false
+            title = ""
+            focusRingType = .none
+            toolTip = tip
+            setAccessibilityLabel(tip)
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            contentTintColor = .secondaryLabelColor
+            target = self
+            action = #selector(trigger)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc private func trigger() { run() }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            hovered = true
+            contentTintColor = destructive ? .systemRed : .labelColor
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            hovered = false
+            contentTintColor = .secondaryLabelColor
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            if hovered || isHighlighted {
+                let tint: NSColor = destructive ? .systemRed : .labelColor
+                tint.withAlphaComponent(isHighlighted ? 0.18 : 0.10).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
+            }
+            super.draw(dirtyRect)
+        }
     }
 
     private let surface = GlassSurface(radius: 19)
@@ -312,12 +369,33 @@ final class GroupPanel: NSPanel {
     private let status = NSTextField(labelWithString: "")
     private lazy var enable = GroupControl("启用缩略图") { [weak self] in self?.requestAccess() }
     private lazy var undo = GroupControl("撤销") { [weak self] in self?.performUndo() }
+    private lazy var leftHalfButton = QuickIconButton(symbol: "rectangle.lefthalf.filled", tip: "左半屏") { [weak self] in
+        guard let self, let id = self.cards.first?.entry.id else { return }
+        self.dismiss()
+        self.handler?(.arrange(id, .left))
+    }
+    private lazy var rightHalfButton = QuickIconButton(symbol: "rectangle.righthalf.filled", tip: "右半屏") { [weak self] in
+        guard let self, let id = self.cards.first?.entry.id else { return }
+        self.dismiss()
+        self.handler?(.arrange(id, .right))
+    }
+    private lazy var minimizeButton = QuickIconButton(symbol: "minus", tip: "最小化 / 还原") { [weak self] in
+        guard let self, let id = self.cards.first?.entry.id else { return }
+        self.dismiss()
+        self.handler?(.minimize(id))
+    }
+    private lazy var closeButton = QuickIconButton(symbol: "xmark", tip: "关闭窗口", destructive: true) { [weak self] in
+        guard let self, let id = self.cards.first?.entry.id else { return }
+        self.dismiss()
+        self.handler?(.close(id))
+    }
     private var receipt: (message: String, action: () -> Void)?
     private var expiry: Timer?
     private var cards: [GroupCard] = []
     private var columns = 1
     private var current: UUID?
     private var hoverOnly = false
+    private(set) var singleWindow = false
     private var outside: Any?
     private var escapeMonitor: Timer?
     private var dismissTimer: Timer?
@@ -376,7 +454,9 @@ final class GroupPanel: NSPanel {
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        for view in [caption, status, scroll, enable, undo] { surface.addSubview(view) }
+        for view in [caption, status, scroll, enable, undo, leftHalfButton, rightHalfButton, minimizeButton, closeButton] as [NSView] {
+            surface.addSubview(view)
+        }
         surface.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
                                               owner: self, userInfo: nil))
     }
@@ -392,13 +472,14 @@ final class GroupPanel: NSPanel {
         if cursorPushed { NSCursor.pop() }
     }
 
-    func present(on panel: TaskbarPanel, id: UUID, entries: [GroupEntry], hover: Bool) {
-        let same = isVisible && host === panel && anchor == id
+    func present(on panel: TaskbarPanel, id: UUID, entries: [GroupEntry], hover: Bool, singleWindow: Bool = false) {
+        let same = isVisible && host === panel && anchor == id && self.singleWindow == singleWindow
         if !same {
             dismiss()
             host = panel
             panel.showingMembers = true
             anchor = id
+            self.singleWindow = singleWindow
             canPreview = CGPreflightScreenCaptureAccess()
         }
         hoverOnly = hover
@@ -444,10 +525,16 @@ final class GroupPanel: NSPanel {
         columns = layout.columns
         setFrame(rect, display: false)
         surface.frame = CGRect(origin: .zero, size: rect.size)
-        caption.frame = CGRect(x: 16, y: height - 32, width: 46, height: 20)
-        caption.stringValue = "窗口组"
-        enable.frame = CGRect(x: width - 105, y: height - 35, width: 94, height: 28)
+        caption.frame = CGRect(x: 16, y: height - 32, width: singleWindow ? max(60, width - 126) : 46, height: 20)
+        caption.lineBreakMode = .byTruncatingTail
+        caption.stringValue = singleWindow ? (entries.first?.detail.components(separatedBy: " · ").first ?? "窗口预览") : "窗口组"
+        enable.frame = CGRect(x: width - (singleWindow ? 128 : 105), y: height - 35, width: 94, height: 28)
         undo.frame = CGRect(x: width - 79, y: height - 35, width: 68, height: 28)
+        let actionY = height - 33
+        closeButton.frame = CGRect(x: width - 32, y: actionY, width: 22, height: 22)
+        minimizeButton.frame = CGRect(x: width - 56, y: actionY, width: 22, height: 22)
+        rightHalfButton.frame = CGRect(x: width - 80, y: actionY, width: 22, height: 22)
+        leftHalfButton.frame = CGRect(x: width - 104, y: actionY, width: 22, height: 22)
         scroll.frame = CGRect(x: 10, y: 10, width: layout.width, height: layout.viewport)
         grid.frame = CGRect(x: 0, y: 0, width: layout.width, height: layout.height)
         var previous = Dictionary(cards.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -455,10 +542,12 @@ final class GroupPanel: NSPanel {
             let old = previous.removeValue(forKey: entry.id)
             let frame = layout.frame(at: i)
             if let old, old.entry == entry {
+                old.allowDrag = !singleWindow
                 old.frame = frame
                 return old
             }
             let card = GroupCard(entry, owner: self, frame: frame)
+            card.allowDrag = !singleWindow
             if let old, let source = entry.thumbnail, source == old.entry.thumbnail {
                 if old.entry.title == entry.title { card.preview = old.preview }
                 else { visibleSources.remove(source) }
@@ -517,6 +606,21 @@ final class GroupPanel: NSPanel {
     }
 
     private func updateHeader(_ dragHint: String? = nil) {
+        if singleWindow {
+            undo.isHidden = true
+            status.isHidden = true
+            let showEnable = !canPreview
+            enable.isHidden = !showEnable
+            closeButton.isHidden = false
+            minimizeButton.isHidden = showEnable
+            rightHalfButton.isHidden = showEnable
+            leftHalfButton.isHidden = showEnable
+            let leftLimit = showEnable ? enable.frame.minX - 6 : leftHalfButton.frame.minX - 6
+            caption.frame = CGRect(x: 14, y: surface.bounds.height - 32, width: max(40, leftLimit - 14), height: 20)
+            return
+        }
+        status.isHidden = false
+        for btn in [leftHalfButton, rightHalfButton, minimizeButton, closeButton] { btn.isHidden = true }
         let showReceipt = receipt != nil && dragHint == nil
         enable.isHidden = canPreview || showReceipt || dragHint != nil
         undo.isHidden = !showReceipt

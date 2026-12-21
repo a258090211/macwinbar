@@ -9,7 +9,6 @@ final class TaskbarView: NSView {
     private var separators: [CGFloat] = []
     private(set) var overflow: [BarItem] = []
     var invoke: ((BarItem.ID, NSView, Bool) -> Void)?
-    var scrollStatus: ((NSEvent) -> Void)?
     var dropped: ((BarItem.ID, BarItem.ID, DropAction) -> Void)?
     var hoverGroup: ((BarButton, Bool) -> Void)?
     var ungroup: ((BarButton) -> Void)?
@@ -26,6 +25,7 @@ final class TaskbarView: NSView {
 
     var dragEnded: (() -> Void)?
     var dropURL: ((URL, Bool) -> Bool)?
+    var dropTrash: (([URL]) -> Bool)?
     var dropOutside: ((BarItem.ID, NSPoint) -> Void)?
     private let drawerType = NSPasteboard.PasteboardType("local.windowbar.drawer")
 
@@ -50,16 +50,51 @@ final class TaskbarView: NSView {
         }
     }
 
+    private func updateTrashDropHighlight(_ sender: NSDraggingInfo) -> Bool {
+        let loc = convert(sender.draggingLocation, from: nil)
+        let overTrash = buttons[.trash]?.frame.contains(loc) == true
+        if let trashBtn = buttons[.trash], trashBtn.isHighlighted != overTrash {
+            trashBtn.isHighlighted = overTrash
+            trashBtn.needsDisplay = true
+        }
+        return overTrash
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if sender.draggingPasteboard.availableType(from: [drawerType]) != nil && sender.draggingSource != nil { return .move }
-        return sender.draggingPasteboard.availableType(from: [.fileURL]) == nil ? [] : .copy
+        guard sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+        return updateTrashDropHighlight(sender) ? .move : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [drawerType]) != nil && sender.draggingSource != nil { return .move }
+        guard sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+        return updateTrashDropHighlight(sender) ? .move : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if let trashBtn = buttons[.trash], trashBtn.isHighlighted {
+            trashBtn.isHighlighted = false
+            trashBtn.needsDisplay = true
+        }
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer {
+            if let trashBtn = buttons[.trash], trashBtn.isHighlighted {
+                trashBtn.isHighlighted = false
+                trashBtn.needsDisplay = true
+            }
+        }
         if sender.draggingPasteboard.availableType(from: [drawerType]) != nil { return sender.draggingSource != nil }
-        guard let url = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])?.first as? URL else { return false }
-        let atDrawer = buttons[.drawer]?.frame.contains(convert(sender.draggingLocation, from: nil)) == true
-        return dropURL?(url, atDrawer) == true
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              let first = urls.first else { return false }
+        let loc = convert(sender.draggingLocation, from: nil)
+        if buttons[.trash]?.frame.contains(loc) == true {
+            return dropTrash?(urls) == true
+        }
+        let atDrawer = buttons[.drawer]?.frame.contains(loc) == true
+        return dropURL?(first, atDrawer) == true
     }
 
     func nearestTask(to screenPoint: NSPoint) -> (UUID, DropAction)? {
@@ -129,8 +164,8 @@ final class TaskbarView: NSView {
         button.hasGlassTitle = true
     }
 
-    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem, layout: StripLayout,
-                drawerBadge: String? = nil, statusItems: [BarItem] = []) {
+    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem = BarItem(id: .clock), layout: StripLayout,
+                drawerBadge: String? = nil, trashItem: BarItem? = nil, showDesktopItem: BarItem? = nil) {
         guard !isDragging else { return }
         if compact != layout.compact { compact = layout.compact; needsDisplay = true }
         var used = Set<BarItem.ID>()
@@ -165,7 +200,8 @@ final class TaskbarView: NSView {
                   x: end, width: layout.permissionWidth)
             end += layout.permissionWidth
         }
-        if !tasks.isEmpty { lines = [end + 6, layout.trailingStart - 7] }
+        let hasTrailing = layout.drawerWidth > 0 || layout.trashWidth > 0 || layout.desktopWidth > 0
+        if !tasks.isEmpty { lines = hasTrailing ? [end + 6, layout.trailingStart - 7] : [end + 6] }
         var start = layout.taskStart
         for (task, width) in zip(tasks, layout.widths) {
             place(task, x: start, width: width)
@@ -179,16 +215,15 @@ final class TaskbarView: NSView {
         if layout.drawerWidth > 0 {
             place(BarItem(id: .drawer, title: "应用抽屉", help: "应用抽屉 · 拖入窗口或固定应用以收纳", badge: drawerBadge),
                   x: cursor, width: layout.button)
-            cursor += layout.drawerWidth
+            cursor += layout.drawerWidth + layout.gap
         }
-        if layout.statusCount > 0, !statusItems.isEmpty {
-            for (idx, item) in statusItems.prefix(layout.statusCount).enumerated() {
-                let w = idx < layout.statusWidths.count ? layout.statusWidths[idx] : layout.statusButton
-                place(item, x: cursor, width: w)
-                cursor += w + layout.gap
-            }
+        if layout.trashWidth > 0, let trashItem {
+            place(trashItem, x: cursor, width: layout.trashWidth)
+            cursor += layout.trashWidth + layout.gap
         }
-        if layout.clockWidth > 0 { place(clock, x: cursor, width: layout.clockWidth) }
+        if layout.desktopWidth > 0, let showDesktopItem {
+            place(showDesktopItem, x: cursor, width: layout.desktopWidth)
+        }
         for (id, button) in buttons where !used.contains(id) {
             titlePlates.removeValue(forKey: id)?.removeFromSuperview()
             button.removeFromSuperview()
