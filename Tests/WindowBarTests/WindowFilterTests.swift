@@ -159,5 +159,20 @@ final class WindowFilterTests: XCTestCase {
             alpha: 0.0
         )
         XCTAssertTrue(minimized.isTask)
+
+        // Native full-screen window remains tracked even with unknown/nil subrole or empty title
+        let nativeFullScreen = AX.WindowInfo(
+            role: kAXWindowRole,
+            subrole: nil,
+            title: "",
+            frame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            minimized: false,
+            fullScreen: true,
+            controls: WindowControls(),
+            controlsRead: true,
+            layer: 0,
+            alpha: 1.0
+        )
+        XCTAssertTrue(nativeFullScreen.isTask)
     }
 }

@@ -25,13 +25,19 @@ enum WindowServer {
     }
 
     static func bringForward(_ window: AXUIElement, app: NSRunningApplication) -> Bool {
-        guard let serial, let front, let id = number(window), !app.isTerminated,
+        guard let id = number(window) else { return false }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success, app.processIdentifier == pid else { return false }
+        return bringForward(windowID: id, pid: pid, app: app)
+    }
+
+    static func bringForward(windowID id: CGWindowID, pid: pid_t, app: NSRunningApplication) -> Bool {
+        guard let serial, let front, id != 0, !app.isTerminated,
+              app.processIdentifier == pid,
               app.activationPolicy == .regular, app.isFinishedLaunching,
               app.launchDate.map({ Date().timeIntervalSince($0) >= 0.5 }) ?? true else { return false }
-        var pid: pid_t = 0
         var psn = ProcessSerialNumber()
-        guard AXUIElementGetPid(window, &pid) == .success, app.processIdentifier == pid,
-              serial(pid, &psn) == noErr, !app.isTerminated else { return false }
+        guard serial(pid, &psn) == noErr, !app.isTerminated else { return false }
         return front(&psn, id, 0x200) == 0
     }
 
@@ -140,8 +146,46 @@ extension WindowServer {
     private static let desktops = symbol("CGSCopyManagedDisplaySpaces", as: Desktops.self)
     private static let membership = symbol("CGSCopySpacesForWindows", as: Membership.self)
 
+    private static let fullScreenSpaceType = 4
+
+    /// ManagedSpaceIDs of all macOS native full-screen spaces across all displays.
+    static func fullScreenSpaceIDs() -> Set<UInt64> {
+        guard let cid = connection?(), cid != 0,
+              let rows = desktops?(cid)?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        var result = Set<UInt64>()
+        for row in rows {
+            guard let spaces = row["Spaces"] as? [[String: Any]] else { continue }
+            for space in spaces {
+                if (space["type"] as? NSNumber)?.intValue == fullScreenSpaceType,
+                   let id = (space["ManagedSpaceID"] as? NSNumber)?.uint64Value {
+                    result.insert(id)
+                }
+            }
+        }
+        return result
+    }
+
+    static func isInSpaces(_ number: CGWindowID, spaces target: Set<UInt64>) -> Bool {
+        guard !target.isEmpty, let cid = connection?(), cid != 0,
+              let spaces = membership?(cid, allSpacesMask, [number] as CFArray)?.takeRetainedValue() as? [NSNumber]
+        else { return false }
+        return spaces.contains { target.contains($0.uint64Value) }
+    }
+
+    static func fullScreenWindowIDs(among numbers: [CGWindowID]) -> Set<CGWindowID> {
+        guard !numbers.isEmpty else { return [] }
+        let spaces = fullScreenSpaceIDs()
+        guard !spaces.isEmpty else { return [] }
+        var result = Set<CGWindowID>()
+        for number in numbers where isInSpaces(number, spaces: spaces) {
+            result.insert(number)
+        }
+        return result
+    }
+
     struct CurrentSpaces {
         private let active: Set<UInt64>
+        private let fullScreen: Set<UInt64>
         init() {
             let rows: [[String: Any]]
             if let cid = connection?(), cid != 0,
@@ -154,6 +198,17 @@ extension WindowServer {
                 let space = row["Current Space"] as? [String: Any]
                 return (space?["ManagedSpaceID"] as? NSNumber)?.uint64Value
             })
+            var fs = Set<UInt64>()
+            for row in rows {
+                guard let spaces = row["Spaces"] as? [[String: Any]] else { continue }
+                for space in spaces {
+                    if (space["type"] as? NSNumber)?.intValue == WindowServer.fullScreenSpaceType,
+                       let id = (space["ManagedSpaceID"] as? NSNumber)?.uint64Value {
+                        fs.insert(id)
+                    }
+                }
+            }
+            fullScreen = fs
         }
 
         func contains(_ number: CGWindowID?) -> Bool? {
@@ -161,6 +216,11 @@ extension WindowServer {
                   let spaces = membership?(cid, allSpacesMask, [number] as CFArray)?.takeRetainedValue() as? [NSNumber],
                   !spaces.isEmpty else { return nil }
             return spaces.contains { active.contains($0.uint64Value) }
+        }
+
+        func isFullScreen(_ number: CGWindowID?) -> Bool {
+            guard !fullScreen.isEmpty, let number else { return false }
+            return WindowServer.isInSpaces(number, spaces: fullScreen)
         }
     }
 

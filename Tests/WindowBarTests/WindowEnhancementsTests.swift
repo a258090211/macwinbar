@@ -32,26 +32,34 @@ final class WindowEnhancementsTests: XCTestCase {
         XCTAssertGreaterThan(grid.size.height, 150)
     }
 
-    func testWindowSwitcherFuzzyFiltering() {
-        let icon = NSImage()
-        let entries = [
-            SwitcherEntry(id: UUID(), title: "App.swift — WindowBar", appName: "Xcode", englishAppName: "Xcode",
-                          displayName: "内建视网膜显示器", detail: "Xcode · 内建视网膜显示器", badge: "前台",
-                          icon: icon, focused: true, minimized: false, thumbnail: nil, recencyRank: 0),
-            SwitcherEntry(id: UUID(), title: "项目需求文档", appName: "谷歌浏览器", englishAppName: "Google Chrome",
-                          displayName: "DELL U2723QE", detail: "谷歌浏览器 · DELL U2723QE · 分屏", badge: "分屏",
-                          icon: icon, focused: false, minimized: false, thumbnail: nil, recencyRank: 1),
-            SwitcherEntry(id: UUID(), title: "下载", appName: "访达", englishAppName: "Finder",
-                          displayName: "DELL U2723QE", detail: "访达 · DELL U2723QE", badge: "已收起",
-                          icon: icon, focused: false, minimized: true, thumbnail: nil, recencyRank: 2)
-        ]
+    func testCommandTabSwitcherLayoutAndFocusHistory() {
+        var history = WindowFocusHistory()
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+        history.recordFocus(a)
+        history.recordFocus(b)
+        history.recordFocus(c)
+        history.recordFocus(a)
+        XCTAssertEqual(history.order, [a, c, b])
+        XCTAssertLessThan(history.rank(of: a, fallback: 5), history.rank(of: c, fallback: 0))
+        XCTAssertLessThan(history.rank(of: c, fallback: 5), history.rank(of: b, fallback: 0))
+        history.prune(keeping: [a, b])
+        XCTAssertEqual(history.order, [a, b])
 
-        XCTAssertEqual(WindowSwitcherFilter.filter(entries, query: "").count, 3)
-        XCTAssertEqual(WindowSwitcherFilter.filter(entries, query: "chrome 需求").first?.appName, "谷歌浏览器")
-        XCTAssertEqual(WindowSwitcherFilter.filter(entries, query: "dell").count, 2)
-        XCTAssertEqual(WindowSwitcherFilter.filter(entries, query: "wbar").first?.appName, "Xcode")
-        XCTAssertEqual(WindowSwitcherFilter.filter(entries, query: "分屏").first?.appName, "谷歌浏览器")
-        XCTAssertTrue(WindowSwitcherFilter.filter(entries, query: "不存在的窗口名xyz").isEmpty)
+        XCTAssertEqual(WindowSwitcherLayout.initialSelection(count: 0, reverse: false), -1)
+        XCTAssertEqual(WindowSwitcherLayout.initialSelection(count: 1, reverse: false), 0)
+        XCTAssertEqual(WindowSwitcherLayout.initialSelection(count: 4, reverse: false), 1)
+        XCTAssertEqual(WindowSwitcherLayout.initialSelection(count: 4, reverse: true), 3)
+        XCTAssertEqual(WindowSwitcherLayout.steppedIndex(current: 3, delta: 1, count: 4), 0)
+        XCTAssertEqual(WindowSwitcherLayout.steppedIndex(current: 0, delta: -1, count: 4), 3)
+
+        let layout = WindowSwitcherLayout(count: 8, available: CGSize(width: 1440, height: 900))
+        XCTAssertEqual(layout.columns, 6)
+        XCTAssertEqual(layout.rows, 2)
+        XCTAssertEqual(layout.visibleRows, 2)
+        XCTAssertEqual(layout.cardFrame(at: 0).origin, .zero)
+        XCTAssertGreaterThan(layout.cardFrame(at: 6).minY, layout.cardFrame(at: 0).maxY)
     }
 
     func testTrashMonitorDirectoryDetection() throws {

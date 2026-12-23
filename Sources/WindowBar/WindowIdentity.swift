@@ -20,7 +20,9 @@ struct WindowIdentity {
     init(reopenPID: pid_t? = nil) { self.reopenPID = reopenPID }
 
     mutating func update(_ snapshot: WindowSnapshot, hidden: Bool, destroyed: Set<AXUIElement>,
-                         server: [CGWindowID: WindowServer.Window]?, now: TimeInterval) -> WindowSnapshot {
+                         server: [CGWindowID: WindowServer.Window]?,
+                         fullScreenIDs: Set<CGWindowID> = [],
+                         now: TimeInterval) -> WindowSnapshot {
         let old = records.filter { !$0.reopenApplication && !destroyed.contains($0.element) }
         var remaining = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
         var next = snapshot.windows
@@ -73,10 +75,16 @@ struct WindowIdentity {
         for var previous in old where remaining[previous.id] != nil {
             let since = missingSince[previous.id] ?? now
             let exists = previous.number.flatMap { server?[$0] } != nil
+            let inFullScreen = previous.fullScreen || previous.number.map { fullScreenIDs.contains($0) } == true
             // Give an ordinary empty scan time to recover. Keep known minimized
-            // documents while the server can still account for them.
-            guard now - since < (exists ? 5 : 0.9) || (exists && (previous.minimized || hidden)) else { continue }
-            previous.available = false
+            // or macOS native full-screen documents while the server can still account for them.
+            guard now - since < (exists ? 5 : 0.9) || (exists && (previous.minimized || hidden || inFullScreen)) else { continue }
+            if inFullScreen && exists {
+                previous.fullScreen = true
+                previous.available = previous.number != nil
+            } else {
+                previous.available = false
+            }
             next.append(previous)
             missing[previous.id] = since
         }

@@ -275,7 +275,7 @@ private struct SettingsView: View {
                    \.avoid, SettingsAction.avoid)
         }
         Section("窗口切换") {
-            option("窗口搜索快捷键", "随时按快捷键呼出跨屏窗口模糊搜索切换器。", \.switcherHotKey, SettingsAction.switcherHotKey)
+            option("⌘Tab 窗口切换器", "按住快捷键呼出跨屏窗口切换器，按 Tab 连续切换，松手即切到目标窗口。", \.switcherHotKey, SettingsAction.switcherHotKey)
             if state.switcherHotKey {
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -287,7 +287,7 @@ private struct SettingsView: View {
                         }
                     }
                 } label: {
-                    label("快捷键组合", "点击按钮后按下任意组合键（需含 ⌘ / ⌥ / ⌃），按 Esc 取消。")
+                    label("快捷键组合", "默认 ⌘⇥；点击按钮后按下任意组合键（需含 ⌘ / ⌥ / ⌃），按 Esc 取消。")
                 }
             }
             option("调度中心右键关闭窗口", "在 Mission Control 或应用程序窗口预览中右键缩略图直接关闭窗口。",

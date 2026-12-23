@@ -198,6 +198,7 @@ final class WindowSource {
                     }
                     let hasMissing = result.map { !prior.isSubset(of: Set($0.windows.map(\.element))) } ?? false
                     let server = hasMissing ? WindowServer.list(pid: pid) : nil
+                    let fullScreenIDs = server.map { WindowServer.fullScreenWindowIDs(among: Array($0.keys)) } ?? []
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {
                             guard let self, !self.lifecycle.isStopped else { return }
@@ -209,7 +210,8 @@ final class WindowSource {
                                 (self.snapshot.windows.isEmpty || self.missedReads >= 3)
                             if let result = result ?? (unavailable ? WindowSnapshot(windows: [], focused: nil) : nil) {
                                 let snapshot = self.identity.update(result, hidden: self.app.isHidden,
-                                    destroyed: self.destroyed, server: server, now: ProcessInfo.processInfo.systemUptime)
+                                    destroyed: self.destroyed, server: server, fullScreenIDs: fullScreenIDs,
+                                    now: ProcessInfo.processInfo.systemUptime)
                                 self.destroyed.removeAll()
                                 self.retryGeneration += 1
                                 let missing = self.identity.missingIDs

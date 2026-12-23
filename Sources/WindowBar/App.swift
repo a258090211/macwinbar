@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let aiActivity = AIActivityMonitor()
     private let trash = TrashMonitor()
     private let switcher = WindowSwitcher()
-    private let switcherHotKey = GlobalHotKey()
+    private let switcherTap = SwitcherEventTap()
+    private var focusHistory = WindowFocusHistory()
     private let launchAtLogin = LaunchAtLogin()
     private let exposeClose = ExposeCloseController()
     private var monitorAIActivity = !UserDefaults.standard.bool(forKey: "disableAIActivity")
@@ -136,6 +137,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if showTrash { trash.start() }
         switcher.reloadEntries = { [weak self] in self?.switcherEntries() ?? [] }
         switcher.onAction = { [weak self] action in self?.handleSwitcherAction(action) }
+        switcher.onDismiss = { [weak self] in self?.switcherTap.setSwitcherOpen(false) }
+        switcherTap.onTrigger = { [weak self] reverse in self?.openWindowSwitcher(reverse: reverse, holdMode: true) }
+        switcherTap.onStep = { [weak self] delta in self?.switcher.step(delta) }
+        switcherTap.onStepRow = { [weak self] delta in self?.switcher.stepRow(delta) }
+        switcherTap.onCommit = { [weak self] in self?.switcher.commitSelection() }
+        switcherTap.onCancel = { [weak self] in self?.switcher.dismiss() }
+        switcherTap.onCloseSelected = { [weak self] in self?.switcher.closeSelected() }
+        switcherTap.onMinimizeSelected = { [weak self] in self?.switcher.minimizeSelected() }
         updateSwitcherHotKey()
         exposeClose.didCloseWindow = { [weak self] pid in
             self?.index.refresh(pid: pid)
@@ -309,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         aiActivity.start(false)
         trash.stop()
         exposeClose.stop()
-        switcherHotKey.unregister()
+        switcherTap.stop()
         switcher.dismiss()
         if let appearanceObserver { NSWorkspace.shared.notificationCenter.removeObserver(appearanceObserver) }
         index.stop()
@@ -329,6 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if index.trusted != previouslyTrusted {
             exposeClose.start(exposeRightClickClose)
+            updateSwitcherHotKey()
             if settings?.isVisible == true { refreshSettings() }
         }
     }
@@ -535,6 +545,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return TaskTitle(pid: window.pid, title: title)
         })
         let focus = index.focused
+        if let focus, let focusedWindow = windows.first(where: { $0.element == focus && !$0.minimized }) {
+            focusHistory.recordFocus(focusedWindow.id)
+        }
+        focusHistory.prune(keeping: Set(windows.map(\.id)))
         let owners = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, Display.owner(of: $0.frame, among: displays)) })
         let grouped = Set(order.slots.filter(\.isGroup).flatMap(\.members))
         let singles = windows.compactMap { window -> WindowLabels.Input? in
@@ -596,9 +610,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        canJoinGroup: all.count == slot.members.count, windowKeys: identifier,
                                        badge: badge, badgeAttention: badgeAttention, aiActivity: ai, applications: urls)
                     }
+                    let baseHelp = name == title ? title : "\(name)\n\(title)"
+                    let fullHelp = first.fullScreen ? "\(baseHelp)\n原生全屏（点击切换，无法最小化）" : baseHelp
                     return BarItem(id: .task(slot.id), title: title, icon: icons.first,
-                                   help: name == title ? title : "\(name)\n\(title)", active: active && !minimized,
-                                   minimized: minimized, canJoinGroup: first.available && !first.fullScreen,
+                                   help: fullHelp, active: active && !minimized,
+                                   minimized: minimized, fullScreen: first.fullScreen,
+                                   canJoinGroup: first.available && !first.fullScreen,
                                    windowKeys: identifier, caption: captions[first.id] ?? .icon,
                                    badge: badge, badgeAttention: badgeAttention, aiActivity: ai, applications: urls)
                 }
@@ -1087,7 +1104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.command("搜索窗口… (\(switcherCombo.displayString))", symbol: "magnifyingglass") { [weak self] in
+        menu.command("切换窗口… (\(switcherCombo.displayString))", symbol: "rectangle.on.rectangle") { [weak self] in
             self?.toggleWindowSwitcher()
         }
         let desktopActive = currentPanel.map { hasRestorableDesktopWindows(on: $0.display.screenID) } ?? false
@@ -1260,7 +1277,7 @@ private extension AppDelegate {
     func showMember(_ id: UUID) {
         members.dismiss()
         guard let window = index.windows.first(where: { $0.id == id }) else { return }
-        if window.available { perform(.show, window); return }
+        if window.available || (window.fullScreen && window.number != nil) { perform(.show, window); return }
         index.refresh(pid: window.pid)
         if window.reopenApplication, let url = index.apps.first(where: { $0.processIdentifier == window.pid })?.bundleURL {
             actions.cancelSelection()
@@ -1520,13 +1537,7 @@ private extension AppDelegate {
     }
 
     func updateSwitcherHotKey() {
-        if switcherHotKeyEnabled {
-            switcherHotKey.register(keyCode: switcherCombo.keyCode, modifiers: switcherCombo.modifiers) { [weak self] in
-                self?.toggleWindowSwitcher()
-            }
-        } else {
-            switcherHotKey.unregister()
-        }
+        switcherTap.start(enabled: switcherHotKeyEnabled, combo: switcherCombo)
     }
 
     func toggleWindowSwitcher() {
@@ -1534,11 +1545,21 @@ private extension AppDelegate {
             switcher.dismiss()
             return
         }
+        openWindowSwitcher(reverse: false, holdMode: false)
+    }
+
+    func openWindowSwitcher(reverse: Bool, holdMode: Bool) {
         dismissAllPopovers()
         split.cancelGesture()
         index.reconcile()
+        let entries = switcherEntries()
+        guard !entries.isEmpty else {
+            switcherTap.setSwitcherOpen(false)
+            return
+        }
         let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        switcher.toggle(entries: switcherEntries(), on: mouseScreen)
+        switcherTap.setSwitcherOpen(true, holdMode: holdMode)
+        switcher.present(entries: entries, reverse: reverse, holdMode: holdMode, on: mouseScreen)
     }
 
     func switcherEntries() -> [SwitcherEntry] {
@@ -1579,17 +1600,7 @@ private extension AppDelegate {
                 urls: app.bundleURL.map { [$0] } ?? [],
                 names: [appName, engName]
             )
-            let rank: Int
-            if !focused, let state = ai?.state {
-                switch state {
-                case .needsInput: rank = -30_000 + idx
-                case .completed: rank = -20_000 + idx
-                case .working: rank = -5_000 + idx
-                case .idle: rank = idx
-                }
-            } else {
-                rank = focused ? -10_000 : idx
-            }
+            let rank = focused ? -1 : focusHistory.rank(of: w.id, fallback: idx)
             list.append(SwitcherEntry(
                 id: w.id,
                 title: title,
@@ -1598,6 +1609,7 @@ private extension AppDelegate {
                 displayName: displayName,
                 detail: parts.joined(separator: " · "),
                 badge: badge,
+                fullScreen: w.fullScreen,
                 aiActivity: ai,
                 icon: icon,
                 focused: focused,
@@ -1612,11 +1624,12 @@ private extension AppDelegate {
     func handleSwitcherAction(_ action: WindowSwitcher.Action) {
         switch action {
         case .activate(let id):
+            focusHistory.recordFocus(id)
             showMember(id)
         case .close(let id):
             if let window = targets([id]).first?.window { perform(.close, window) }
         case .minimize(let id):
-            if let window = targets([id]).first?.window { perform(.toggle, window) }
+            if let window = targets([id]).first?.window, !window.fullScreen { perform(.minimize, window) }
         case let .arrange(id, placement):
             guard let target = targets([id]).first else { return }
             let displays = panels.map(\.display)

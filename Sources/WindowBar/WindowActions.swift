@@ -301,14 +301,20 @@ final class WindowActions {
         guard !app.isTerminated, app.processIdentifier == window.pid else { return false }
         let target = window.element
         let owner = AX.app(window.pid)
+        let isFullScreen = window.fullScreen || AX.bool(target, "AXFullScreen") == true
         switch command {
         case .close:
             guard let button = AX.child(target, kAXCloseButtonAttribute) else { return false }
             AX.setTimeout(button)
             return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
         case .minimize:
+            guard !isFullScreen else { return false }
             return setMinimized(true, target)
         case .toggle:
+            // macOS native full-screen windows cannot be minimized; clicking always switches to them.
+            if isFullScreen {
+                return show(target, owner: owner, app: app, fullScreen: true, windowNumber: window.number)
+            }
             // A menu or another window may have received focus since the last event.
             // An earlier focus request for another document may still be in flight.
             let siblingPending = lastFocus.map { $0.pid == window.pid && $0.window != target &&
@@ -319,7 +325,7 @@ final class WindowActions {
             }
             return show(target, owner: owner, app: app)
         case .show:
-            return show(target, owner: owner, app: app)
+            return show(target, owner: owner, app: app, fullScreen: isFullScreen, windowNumber: window.number)
         case let .transfer(source, destination):
             guard let info = AX.info(target), info.minimized == false, !info.fullScreen, let current = info.frame,
                   let expected = window.frame, Self.matches(current, expected), !app.isHidden else { return false }
@@ -353,12 +359,14 @@ final class WindowActions {
         }
     }
 
-    private func show(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication) -> Bool {
+    private func show(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication,
+                      fullScreen: Bool = false, windowNumber: CGWindowID? = nil) -> Bool {
         let waking = app.isHidden || AX.bool(owner, kAXHiddenAttribute) == true
         if waking { guard unhide(app) else { return false } }
-        let restoring = AX.bool(window, kAXMinimizedAttribute) == true
+        let restoring = !fullScreen && AX.bool(window, kAXMinimizedAttribute) == true
         if restoring { guard setMinimized(false, window) else { return false } }
-        return focus(window, owner: owner, app: app, waking: waking || restoring)
+        return focus(window, owner: owner, app: app, waking: waking || restoring,
+                     fullScreen: fullScreen, windowNumber: windowNumber)
     }
 
     private func setMinimized(_ minimized: Bool, _ element: AXUIElement) -> Bool {
@@ -399,12 +407,30 @@ final class WindowActions {
         return app.unhide() || !app.isHidden
     }
 
-    private func focus(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication, waking: Bool = false) -> Bool {
+    private func focus(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication,
+                       waking: Bool = false, fullScreen: Bool = false, windowNumber: CGWindowID? = nil) -> Bool {
         // Let the application choose its document before the foreground switch.
         // A SkyLight-only switch can leave AppKit's key window on the previous document.
         let crossing = !app.isActive
         let main = set(window, kAXMainAttribute, kCFBooleanTrue)
         let raised = raise(window, restoring: waking)
+        if fullScreen {
+            if crossing {
+                _ = app.activate(options: [])
+                if !Self.confirm(timeout: 0.09, { AX.bool(owner, kAXFrontmostAttribute) == true }) {
+                    _ = set(owner, kAXFrontmostAttribute, kCFBooleanTrue)
+                }
+            }
+            let targetID = windowNumber ?? WindowServer.number(window)
+            let brought = targetID.map { WindowServer.bringForward(windowID: $0, pid: app.processIdentifier, app: app) } ?? false
+            if AX.child(owner, kAXFocusedWindowAttribute) != window {
+                _ = set(window, kAXMainAttribute, kCFBooleanTrue)
+                _ = raise(window, restoring: waking)
+            }
+            guard brought || raised || main || app.isActive else { return false }
+            lastFocus = (app.processIdentifier, window, ProcessInfo.processInfo.systemUptime)
+            return true
+        }
         guard raised || main else { return false }
         if crossing {
             if !app.activate(options: []), !set(owner, kAXFrontmostAttribute, kCFBooleanTrue) { return false }

@@ -1,13 +1,14 @@
 import AppKit
 import Carbon
+import CoreGraphics
 
-// MARK: - Configurable HotKey Combo & Zero-Permission Carbon Global HotKey
+// MARK: - Configurable HotKey Combo
 
 struct HotKeyCombo: Equatable, Codable, Sendable {
     var keyCode: UInt32
     var modifiers: UInt32
 
-    static let defaultSwitcher = HotKeyCombo(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey))
+    static let defaultSwitcher = HotKeyCombo(keyCode: UInt32(kVK_Tab), modifiers: UInt32(cmdKey))
 
     private static let codeKey = "switcherHotKeyCode"
     private static let modifiersKey = "switcherHotKeyModifiers"
@@ -44,6 +45,19 @@ struct HotKeyCombo: Equatable, Codable, Sendable {
         let mods = carbonModifiers(from: flags)
         guard mods != 0 else { return nil }
         return HotKeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
+    }
+
+    /// Primary modifier flags that stay held while cycling through windows (excluding Shift, which reverses direction).
+    var primaryHoldCGFlags: CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers & UInt32(cmdKey) != 0 { flags.insert(.maskCommand) }
+        if modifiers & UInt32(optionKey) != 0 { flags.insert(.maskAlternate) }
+        if modifiers & UInt32(controlKey) != 0 { flags.insert(.maskControl) }
+        return flags
+    }
+
+    var includesShift: Bool {
+        modifiers & UInt32(shiftKey) != 0
     }
 
     var displayString: String {
@@ -132,68 +146,259 @@ struct HotKeyCombo: Equatable, Codable, Sendable {
     }
 }
 
-@MainActor
-final class GlobalHotKey {
-    private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
-    private var action: (() -> Void)?
-    private static let signature: OSType = 0x57425357 // "WBSW"
+// MARK: - MRU Focus History
 
-    private static weak var activeInstance: GlobalHotKey?
+struct WindowFocusHistory: Equatable {
+    private(set) var order: [UUID] = []
 
-    deinit {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
-        if let handlerRef { RemoveEventHandler(handlerRef) }
+    mutating func recordFocus(_ id: UUID) {
+        if order.first == id { return }
+        order.removeAll { $0 == id }
+        order.insert(id, at: 0)
     }
 
-    func register(keyCode: UInt32 = UInt32(kVK_Space), modifiers: UInt32 = UInt32(optionKey), action: @escaping () -> Void) {
-        unregister()
-        self.action = action
-        Self.activeInstance = self
-
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let callback: EventHandlerUPP = { _, event, _ in
-            guard let event else { return noErr }
-            var id = EventHotKeyID()
-            let err = GetEventParameter(
-                event,
-                EventParamName(kEventParamDirectObject),
-                EventParamType(typeEventHotKeyID),
-                nil,
-                MemoryLayout<EventHotKeyID>.size,
-                nil,
-                &id
-            )
-            guard err == noErr, id.signature == GlobalHotKey.signature else { return noErr }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { GlobalHotKey.activeInstance?.action?() }
-            }
-            return noErr
-        }
-        var handler: EventHandlerRef?
-        guard InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, nil, &handler) == noErr else {
-            return
-        }
-        handlerRef = handler
-
-        var ref: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: Self.signature, id: 1)
-        if RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr {
-            hotKeyRef = ref
-        } else {
-            if let handler { RemoveEventHandler(handler) }
-            handlerRef = nil
-        }
+    mutating func prune(keeping valid: Set<UUID>) {
+        order.removeAll { !valid.contains($0) }
     }
 
-    func unregister() {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef); self.hotKeyRef = nil }
-        if let handlerRef { RemoveEventHandler(handlerRef); self.handlerRef = nil }
-        action = nil
+    func rank(of id: UUID, fallback: Int) -> Int {
+        if let index = order.firstIndex(of: id) { return index }
+        return 10_000 + fallback
     }
 }
 
-// MARK: - Searchable Window Item & Pure Fuzzy Filter
+// MARK: - Command+Tab CGEvent Tap
+
+@MainActor
+final class SwitcherEventTap {
+    private struct TapState {
+        var combo: HotKeyCombo = .defaultSwitcher
+        var isSwitcherOpen = false
+        var holdMode = false
+        var holdMask: CGEventFlags = .maskCommand
+    }
+
+    private let stateLock = NSLock()
+    private nonisolated(unsafe) var state = TapState()
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var enabled = false
+
+    var onTrigger: ((_ reverse: Bool) -> Void)?
+    var onStep: ((_ delta: Int) -> Void)?
+    var onStepRow: ((_ delta: Int) -> Void)?
+    var onCommit: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onCloseSelected: (() -> Void)?
+    var onMinimizeSelected: (() -> Void)?
+
+    deinit {
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: false)
+        }
+    }
+
+    func start(enabled: Bool, combo: HotKeyCombo) {
+        self.enabled = enabled
+        stateLock.withLock {
+            state.combo = combo
+            state.holdMask = combo.primaryHoldCGFlags
+        }
+        guard enabled, AXIsProcessTrusted() else {
+            stop()
+            return
+        }
+        guard eventTap == nil else { return }
+
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+            | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let controller = Unmanaged<SwitcherEventTap>.fromOpaque(userInfo).takeUnretainedValue()
+                return controller.handleTapEvent(type: type, event: event)
+            },
+            userInfo: refcon
+        ) else {
+            return
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        eventTap = tap
+        runLoopSource = source
+    }
+
+    func stop() {
+        setSwitcherOpen(false, holdMode: false)
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            runLoopSource = nil
+        }
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            eventTap = nil
+        }
+    }
+
+    func setSwitcherOpen(_ open: Bool, holdMode: Bool = false) {
+        stateLock.withLock {
+            state.isSwitcherOpen = open
+            state.holdMode = open ? holdMode : false
+        }
+    }
+
+    private nonisolated func handleTapEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.enabled, let tap = self.eventTap else { return }
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        let relevantFlags: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        let flags = event.flags.intersection(relevantFlags)
+
+        if type == .flagsChanged {
+            let shouldCommit: Bool = stateLock.withLock {
+                guard state.isSwitcherOpen, state.holdMode else { return false }
+                guard !state.holdMask.isEmpty, !flags.contains(state.holdMask) else { return false }
+                state.isSwitcherOpen = false
+                state.holdMode = false
+                return true
+            }
+            if shouldCommit {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.onCommit?() }
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard type == .keyDown else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let keyCode = UInt32(event.getIntegerValueField(.keyboardEventKeycode))
+        let snapshot = stateLock.withLock { state }
+
+        if !snapshot.isSwitcherOpen {
+            guard keyCode == snapshot.combo.keyCode else {
+                return Unmanaged.passUnretained(event)
+            }
+            let baseMask = snapshot.holdMask
+            guard !baseMask.isEmpty else {
+                return Unmanaged.passUnretained(event)
+            }
+            let withoutShift = flags.subtracting(.maskShift)
+            guard withoutShift == baseMask else {
+                return Unmanaged.passUnretained(event)
+            }
+            let hasShift = flags.contains(.maskShift)
+            if snapshot.combo.includesShift && !hasShift {
+                return Unmanaged.passUnretained(event)
+            }
+            let reverse = !snapshot.combo.includesShift && hasShift
+            stateLock.withLock {
+                state.isSwitcherOpen = true
+                state.holdMode = true
+            }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onTrigger?(reverse) }
+            }
+            return nil
+        }
+
+        // Switcher is open: handle cycling and quick actions.
+        if keyCode == snapshot.combo.keyCode || keyCode == UInt32(kVK_Tab) {
+            let reverse = flags.contains(.maskShift)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onStep?(reverse ? -1 : 1) }
+            }
+            return nil
+        }
+
+        switch Int(keyCode) {
+        case kVK_ANSI_Grave:
+            if flags.contains(snapshot.holdMask) {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.onStep?(-1) }
+                }
+                return nil
+            }
+        case kVK_LeftArrow:
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onStep?(-1) }
+            }
+            return nil
+        case kVK_RightArrow:
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onStep?(1) }
+            }
+            return nil
+        case kVK_UpArrow:
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onStepRow?(-1) }
+            }
+            return nil
+        case kVK_DownArrow:
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onStepRow?(1) }
+            }
+            return nil
+        case kVK_Escape:
+            stateLock.withLock {
+                state.isSwitcherOpen = false
+                state.holdMode = false
+            }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onCancel?() }
+            }
+            return nil
+        case kVK_Return, kVK_Space:
+            stateLock.withLock {
+                state.isSwitcherOpen = false
+                state.holdMode = false
+            }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onCommit?() }
+            }
+            return nil
+        case kVK_ANSI_W, kVK_ANSI_Q:
+            if flags.contains(.maskCommand) || flags.contains(snapshot.holdMask) {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.onCloseSelected?() }
+                }
+                return nil
+            }
+        case kVK_ANSI_M:
+            if flags.contains(.maskCommand) || flags.contains(snapshot.holdMask) {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.onMinimizeSelected?() }
+                }
+                return nil
+            }
+        default:
+            break
+        }
+
+        return Unmanaged.passUnretained(event)
+    }
+}
+
+// MARK: - Window Switcher Model & Layout
 
 struct SwitcherEntry: Equatable {
     let id: UUID
@@ -203,6 +408,7 @@ struct SwitcherEntry: Equatable {
     let displayName: String
     let detail: String
     let badge: String?
+    var fullScreen: Bool = false
     var aiActivity: AIActivityInfo? = nil
     let icon: NSImage
     let focused: Bool
@@ -211,234 +417,224 @@ struct SwitcherEntry: Equatable {
     let recencyRank: Int
 }
 
-enum WindowSwitcherFilter {
-    static func filter(_ entries: [SwitcherEntry], query: String) -> [SwitcherEntry] {
-        let tokens = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        guard !tokens.isEmpty else { return entries }
+struct WindowSwitcherLayout: Equatable {
+    static let cardSize = CGSize(width: 176, height: 132)
+    static let gap: CGFloat = 12
+    static let padding: CGFloat = 18
+    static let footerHeight: CGFloat = 34
 
-        return entries.compactMap { entry -> (SwitcherEntry, Int)? in
-            guard let score = score(entry, tokens: tokens) else { return nil }
-            return (entry, score)
-        }
-        .sorted { lhs, rhs in
-            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            return lhs.0.recencyRank < rhs.0.recencyRank
-        }
-        .map(\.0)
+    let count: Int
+    let columns: Int
+    let rows: Int
+    let visibleRows: Int
+    let contentSize: CGSize
+    let panelSize: CGSize
+
+    init(count: Int, available: CGSize) {
+        self.count = count
+        let maxW = max(Self.cardSize.width + Self.padding * 2, available.width - 80)
+        let maxCols = max(1, min(6, Int(floor((maxW - Self.padding * 2 + Self.gap) / (Self.cardSize.width + Self.gap)))))
+        columns = max(1, min(max(1, count), maxCols))
+        rows = max(1, Int(ceil(Double(max(1, count)) / Double(columns))))
+        visibleRows = min(rows, 3)
+
+        let gridW = CGFloat(columns) * Self.cardSize.width + CGFloat(columns - 1) * Self.gap
+        let totalGridH = CGFloat(rows) * Self.cardSize.height + CGFloat(rows - 1) * Self.gap
+        let visibleGridH = CGFloat(visibleRows) * Self.cardSize.height + CGFloat(visibleRows - 1) * Self.gap
+
+        contentSize = CGSize(width: gridW, height: totalGridH)
+        let panelW = max(360, gridW + Self.padding * 2)
+        let panelH = visibleGridH + Self.padding * 2 + Self.footerHeight
+        panelSize = CGSize(width: panelW, height: panelH)
     }
 
-    private static func score(_ entry: SwitcherEntry, tokens: [String]) -> Int? {
-        let title = entry.title.lowercased()
-        let app = entry.appName.lowercased()
-        let eng = entry.englishAppName.lowercased()
-        let aiText = entry.aiActivity.map { "\($0.hoverStatusLine) \($0.state.searchKeywords)" } ?? ""
-        let extra = (entry.displayName + " " + entry.detail + " " + (entry.badge ?? "") + " " + aiText).lowercased()
+    func cardFrame(at index: Int) -> CGRect {
+        let row = index / columns
+        let col = index % columns
+        let x = CGFloat(col) * (Self.cardSize.width + Self.gap)
+        let y = CGFloat(row) * (Self.cardSize.height + Self.gap)
+        return CGRect(origin: CGPoint(x: x, y: y), size: Self.cardSize)
+    }
 
-        var total = 0
-        for token in tokens {
-            if title == token || app == token || eng == token {
-                total += 120
-            } else if title.hasPrefix(token) || app.hasPrefix(token) || eng.hasPrefix(token) {
-                total += 90
-            } else if title.contains(token) {
-                total += 70
-            } else if app.contains(token) || eng.contains(token) {
-                total += 60
-            } else if extra.contains(token) {
-                total += 35
-            } else if isSubsequence(token, in: title) || isSubsequence(token, in: app) || isSubsequence(token, in: eng) {
-                total += 25
-            } else {
-                return nil
+    static func initialSelection(count: Int, reverse: Bool) -> Int {
+        guard count > 0 else { return -1 }
+        guard count > 1 else { return 0 }
+        return reverse ? count - 1 : 1
+    }
+
+    static func steppedIndex(current: Int, delta: Int, count: Int) -> Int {
+        guard count > 0 else { return -1 }
+        if current < 0 { return 0 }
+        return ((current + delta) % count + count) % count
+    }
+}
+
+// MARK: - Command+Tab Card View
+
+private final class SwitcherCardView: NSView {
+    let index: Int
+    private(set) var entry: SwitcherEntry
+    var thumbnail: NSImage? { didSet { needsDisplay = true } }
+    var isSelected = false { didSet { if oldValue != isSelected { needsDisplay = true } } }
+    private var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
+    private var tracking: NSTrackingArea?
+    var onClick: ((Int) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    init(index: Int, entry: SwitcherEntry, frame: CGRect) {
+        self.index = index
+        self.entry = entry
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(entry: SwitcherEntry, thumbnail: NSImage?) {
+        self.entry = entry
+        self.thumbnail = thumbnail
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) { onClick?(index) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let ink = dark ? NSColor.white : NSColor.black
+        let cardPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
+
+        if isSelected {
+            NSColor.controlAccentColor.withAlphaComponent(dark ? 0.26 : 0.15).setFill()
+            cardPath.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+            cardPath.lineWidth = 2
+            cardPath.stroke()
+        } else if hovered {
+            ink.withAlphaComponent(dark ? 0.10 : 0.06).setFill()
+            cardPath.fill()
+        } else {
+            ink.withAlphaComponent(dark ? 0.05 : 0.035).setFill()
+            cardPath.fill()
+        }
+
+        // Preview frame
+        let previewRect = CGRect(x: 8, y: 8, width: bounds.width - 16, height: 84)
+        let previewPath = NSBezierPath(roundedRect: previewRect, xRadius: 8, yRadius: 8)
+        NSGraphicsContext.saveGraphicsState()
+        previewPath.addClip()
+        ink.withAlphaComponent(dark ? 0.12 : 0.06).setFill()
+        previewRect.fill()
+
+        if let thumbnail {
+            let imgSize = thumbnail.size
+            if imgSize.width > 0 && imgSize.height > 0 {
+                let scale = min(previewRect.width / imgSize.width, previewRect.height / imgSize.height)
+                let drawW = imgSize.width * scale
+                let drawH = imgSize.height * scale
+                let drawRect = CGRect(
+                    x: previewRect.midX - drawW / 2,
+                    y: previewRect.midY - drawH / 2,
+                    width: drawW,
+                    height: drawH
+                )
+                thumbnail.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: entry.minimized ? 0.65 : 1.0, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
             }
-        }
-        if entry.focused { total += 3 }
-        return total
-    }
-
-    private static func isSubsequence(_ needle: String, in haystack: String) -> Bool {
-        var idx = haystack.startIndex
-        for ch in needle {
-            guard let found = haystack[idx...].firstIndex(of: ch) else { return false }
-            idx = haystack.index(after: found)
-        }
-        return true
-    }
-}
-
-// MARK: - Native Glass Cross-Screen Window Switcher Panel
-
-private final class SwitcherRowView: NSTableRowView {
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
-    var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
-
-    override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(Glass.accessible ? 0.28 : 0.20).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 10, yRadius: 10).fill()
-    }
-
-    override func drawBackground(in dirtyRect: NSRect) {
-        super.drawBackground(in: dirtyRect)
-        if hovered && !isSelected {
-            NSColor.labelColor.withAlphaComponent(Glass.accessible ? 0.14 : 0.075).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 10, yRadius: 10).fill()
-        }
-    }
-}
-
-private final class SwitcherCellView: NSTableCellView {
-    static let reuse = NSUserInterfaceItemIdentifier("switcher-row")
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let subLabel = NSTextField(labelWithString: "")
-    private let aiPill = NSTextField(labelWithString: "")
-    private let pill = NSTextField(labelWithString: "")
-
-    override var isFlipped: Bool { true }
-
-    init() {
-        super.init(frame: .zero)
-        identifier = Self.reuse
-        titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        subLabel.font = .systemFont(ofSize: 11)
-        subLabel.textColor = .secondaryLabelColor
-        subLabel.lineBreakMode = .byTruncatingTail
-        aiPill.font = .systemFont(ofSize: 10, weight: .semibold)
-        aiPill.alignment = .center
-        aiPill.wantsLayer = true
-        aiPill.layer?.cornerRadius = 5
-        aiPill.layer?.masksToBounds = true
-        pill.font = .systemFont(ofSize: 10, weight: .medium)
-        pill.textColor = .secondaryLabelColor
-        pill.alignment = .center
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 5
-        pill.layer?.masksToBounds = true
-        for v in [iconView, titleLabel, subLabel, aiPill, pill] as [NSView] { addSubview(v) }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(_ entry: SwitcherEntry) {
-        iconView.image = entry.icon
-        iconView.alphaValue = entry.minimized ? 0.58 : 1.0
-        titleLabel.stringValue = entry.title
-        titleLabel.textColor = entry.minimized ? .secondaryLabelColor : .labelColor
-        if let ai = entry.aiActivity, ai.state != .idle {
-            let suffix = ai.summary.isEmpty ? "" : " · \(ai.summary)"
-            subLabel.stringValue = entry.detail + suffix
-            aiPill.stringValue = ai.compactPillText
-            aiPill.textColor = ai.state.tintColor
-            aiPill.layer?.backgroundColor = ai.state.tintColor.withAlphaComponent(0.16).cgColor
-            aiPill.isHidden = false
         } else {
-            subLabel.stringValue = entry.detail
-            aiPill.isHidden = true
+            let iconSize: CGFloat = 36
+            let iconRect = CGRect(x: previewRect.midX - iconSize / 2, y: previewRect.midY - iconSize / 2, width: iconSize, height: iconSize)
+            entry.icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: entry.minimized ? 0.55 : 0.9, respectFlipped: true, hints: nil)
         }
-        if let badge = entry.badge, !badge.isEmpty, !(entry.aiActivity != nil && badge == "前台") {
-            pill.stringValue = badge
-            pill.isHidden = false
-            pill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Subtle inner border around preview
+        ink.withAlphaComponent(dark ? 0.12 : 0.08).setStroke()
+        previewPath.lineWidth = 0.75
+        previewPath.stroke()
+
+        // Status pill (top-right of preview)
+        drawStatusPill(in: previewRect, dark: dark)
+
+        // Bottom metadata row: app icon + title + app name
+        let iconRect = CGRect(x: 9, y: 100, width: 20, height: 20)
+        entry.icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: entry.minimized ? 0.65 : 1.0, respectFlipped: true, hints: nil)
+
+        let textX: CGFloat = 35
+        let textW = bounds.width - textX - 8
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.lineBreakMode = .byTruncatingTail
+
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: isSelected ? .semibold : .medium),
+            .foregroundColor: entry.minimized ? NSColor.secondaryLabelColor : NSColor.labelColor,
+            .paragraphStyle: titleStyle
+        ]
+        let titleRect = CGRect(x: textX, y: 97, width: textW, height: 15)
+        (entry.title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
+
+        let subText = entry.appName == entry.title ? entry.displayName : entry.appName
+        if !subText.isEmpty {
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: titleStyle
+            ]
+            let subRect = CGRect(x: textX, y: 112, width: textW, height: 13)
+            (subText as NSString).draw(in: subRect, withAttributes: subAttrs)
+        }
+    }
+
+    private func drawStatusPill(in previewRect: CGRect, dark: Bool) {
+        let pillText: String
+        let pillColor: NSColor
+        if entry.fullScreen {
+            pillText = "全屏"
+            pillColor = NSColor(srgbRed: 0.16, green: 0.74, blue: 0.25, alpha: 0.92)
+        } else if let ai = entry.aiActivity, ai.state != .idle {
+            pillText = ai.compactPillText
+            pillColor = ai.state.tintColor.withAlphaComponent(0.92)
+        } else if let badge = entry.badge, badge != "前台" {
+            pillText = badge
+            pillColor = (dark ? NSColor(white: 0.15, alpha: 0.85) : NSColor(white: 0.2, alpha: 0.78))
         } else {
-            pill.isHidden = true
-        }
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        iconView.frame = CGRect(x: 12, y: floor((bounds.height - 28) / 2), width: 28, height: 28)
-        var rightEdge = bounds.width - 12
-        if !pill.isHidden {
-            let pillWidth = max(40, ceil(pill.attributedStringValue.size().width) + 12)
-            pill.frame = CGRect(x: rightEdge - pillWidth, y: floor((bounds.height - 18) / 2), width: pillWidth, height: 18)
-            rightEdge = pill.frame.minX - 6
-        }
-        if !aiPill.isHidden {
-            let aiWidth = max(44, ceil(aiPill.attributedStringValue.size().width) + 12)
-            aiPill.frame = CGRect(x: rightEdge - aiWidth, y: floor((bounds.height - 18) / 2), width: aiWidth, height: 18)
-            rightEdge = aiPill.frame.minX - 6
-        }
-        let textX: CGFloat = 49
-        let textW = max(20, rightEdge - textX)
-        titleLabel.frame = CGRect(x: textX, y: 7, width: textW, height: 17)
-        subLabel.frame = CGRect(x: textX, y: 26, width: textW, height: 14)
-    }
-}
-
-private final class SwitcherPreviewBox: NSView {
-    private let plate = NSView()
-    private let thumbView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let metaLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "")
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        plate.wantsLayer = true
-        plate.layer?.cornerRadius = 12
-        plate.layer?.masksToBounds = true
-        thumbView.imageScaling = .scaleProportionallyUpOrDown
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        metaLabel.font = .systemFont(ofSize: 11)
-        metaLabel.textColor = .secondaryLabelColor
-        metaLabel.lineBreakMode = .byTruncatingTail
-        hintLabel.font = .systemFont(ofSize: 10.5)
-        hintLabel.textColor = .tertiaryLabelColor
-        hintLabel.stringValue = "⏎ 切换   ⌘W 关闭   ⌘M 收起   ⌘←/→ 分屏"
-        hintLabel.lineBreakMode = .byTruncatingTail
-        plate.addSubview(thumbView)
-        for v in [plate, titleLabel, metaLabel, hintLabel] as [NSView] { addSubview(v) }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func show(_ entry: SwitcherEntry?, image: NSImage?) {
-        guard let entry else {
-            titleLabel.stringValue = "没有匹配的窗口"
-            metaLabel.stringValue = "尝试输入应用名、窗口标题或屏幕名"
-            thumbView.image = nil
-            needsLayout = true
             return
         }
-        titleLabel.stringValue = entry.title
-        if let ai = entry.aiActivity, ai.state != .idle {
-            metaLabel.stringValue = "\(ai.hoverStatusLine)  ·  \(entry.detail)"
-            metaLabel.textColor = ai.state.tintColor
-        } else {
-            metaLabel.stringValue = entry.detail
-            metaLabel.textColor = .secondaryLabelColor
-        }
-        thumbView.image = image ?? entry.icon
-        thumbView.imageScaling = image != nil ? .scaleProportionallyUpOrDown : .scaleNone
-        needsLayout = true
-    }
 
-    override func layout() {
-        super.layout()
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        plate.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(dark ? 0.12 : 0.06).cgColor
-        let pad: CGFloat = 14
-        let w = max(40, bounds.width - pad * 2)
-        let previewH = max(120, bounds.height - 96)
-        plate.frame = CGRect(x: pad, y: pad, width: w, height: previewH)
-        thumbView.frame = plate.bounds.insetBy(dx: 8, dy: 8)
-        titleLabel.frame = CGRect(x: pad, y: plate.frame.maxY + 10, width: w, height: 18)
-        metaLabel.frame = CGRect(x: pad, y: titleLabel.frame.maxY + 3, width: w, height: 15)
-        hintLabel.frame = CGRect(x: pad, y: bounds.height - 24, width: w, height: 15)
+        let font = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let size = (pillText as NSString).size(withAttributes: attrs)
+        let w = ceil(size.width) + 10
+        let h: CGFloat = 16
+        let rect = CGRect(x: previewRect.maxX - w - 5, y: previewRect.minY + 5, width: w, height: h)
+        pillColor.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: h / 2, yRadius: h / 2).fill()
+        let textRect = CGRect(x: rect.minX + 5, y: rect.minY + (h - ceil(size.height)) / 2, width: size.width, height: size.height)
+        (pillText as NSString).draw(in: textRect, withAttributes: attrs)
     }
 }
 
+private final class FlippedClipView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+// MARK: - Native Glass Command+Tab Window Switcher Panel
+
 @MainActor
-final class WindowSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class WindowSwitcher: NSPanel {
     enum Action {
         case activate(UUID)
         case close(UUID)
@@ -448,29 +644,28 @@ final class WindowSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelegate,
 
     var onAction: ((Action) -> Void)?
     var reloadEntries: (() -> [SwitcherEntry])?
+    var onDismiss: (() -> Void)?
 
-    private let surface = GlassSurface(radius: 18, flipped: true)
-    private let searchField = NSTextField()
-    private let searchIcon = NSImageView()
-    private let countLabel = NSTextField(labelWithString: "")
-    private let divider = NSView()
-    private let verticalDivider = NSView()
+    private let surface = GlassSurface(radius: 20, flipped: true)
     private let scroll = NSScrollView()
-    private let table = NSTableView()
-    private let previewBox = SwitcherPreviewBox()
+    private let gridContainer = FlippedClipView()
+    private let footerDivider = NSView()
+    private let footerTitle = NSTextField(labelWithString: "")
+    private let footerHint = NSTextField(labelWithString: "Tab 切换 · ⇧Tab 反向 · ⌘W 关闭 · Esc 取消")
 
-    private var allEntries: [SwitcherEntry] = []
-    private var filtered: [SwitcherEntry] = []
+    private var entries: [SwitcherEntry] = []
+    private var cards: [SwitcherCardView] = []
+    private var layout = WindowSwitcherLayout(count: 0, available: CGSize(width: 1440, height: 900))
+    private var selectedIndex = -1
+    private var holdMode = false
     private var thumbCache: [ThumbnailSource: NSImage] = [:]
     private var thumbTask: Task<Void, Never>?
-    private var hoverRow = -1
-    private var tracking: NSTrackingArea?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !holdMode }
     override var canBecomeMain: Bool { false }
 
     init() {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 680, height: 420),
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 580, height: 220),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "切换窗口"
         isReleasedWhenClosed = false
@@ -479,57 +674,33 @@ final class WindowSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelegate,
         isOpaque = false
         backgroundColor = .clear
         animationBehavior = .none
-        level = .init(rawValue: NSWindow.Level.floating.rawValue + 3)
-        collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace, .fullScreenNone]
+        level = .init(rawValue: NSWindow.Level.popUpMenu.rawValue)
+        collectionBehavior = [.transient, .ignoresCycle, .moveToActiveSpace, .fullScreenAuxiliary]
 
         surface.frame = CGRect(origin: .zero, size: frame.size)
-        contentView = Glass.wrap(surface, radius: 18)
+        contentView = Glass.wrap(surface, radius: 20)
 
-        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
-        searchIcon.contentTintColor = .secondaryLabelColor
-
-        searchField.isBordered = false
-        searchField.isBezeled = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
-        searchField.font = .systemFont(ofSize: 16, weight: .regular)
-        searchField.placeholderString = "搜索跨屏窗口、应用或桌面…"
-        searchField.delegate = self
-
-        countLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        countLabel.textColor = .tertiaryLabelColor
-        countLabel.alignment = .right
-
-        for line in [divider, verticalDivider] {
-            line.wantsLayer = true
-            line.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-        }
-
-        let col = NSTableColumn(identifier: .init("window"))
-        col.resizingMask = .autoresizingMask
-        table.addTableColumn(col)
-        table.headerView = nil
-        table.backgroundColor = .clear
-        table.rowHeight = 48
-        table.intercellSpacing = .zero
-        table.selectionHighlightStyle = .regular
-        table.dataSource = self
-        table.delegate = self
-        table.target = self
-        table.action = #selector(rowClicked)
-        table.doubleAction = #selector(rowClicked)
-
-        scroll.documentView = table
+        scroll.documentView = gridContainer
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
 
-        for v in [searchIcon, searchField, countLabel, divider, scroll, verticalDivider, previewBox] as [NSView] {
+        footerDivider.wantsLayer = true
+        footerDivider.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.32).cgColor
+
+        footerTitle.font = .systemFont(ofSize: 12, weight: .medium)
+        footerTitle.textColor = .labelColor
+        footerTitle.lineBreakMode = .byTruncatingTail
+
+        footerHint.font = .systemFont(ofSize: 10.5, weight: .regular)
+        footerHint.textColor = .tertiaryLabelColor
+        footerHint.alignment = .right
+        footerHint.lineBreakMode = .byTruncatingTail
+
+        for v in [scroll, footerDivider, footerTitle, footerHint] as [NSView] {
             surface.addSubview(v)
         }
-        layoutViews()
     }
 
     deinit {
@@ -541,245 +712,210 @@ final class WindowSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelegate,
             dismiss()
             return
         }
-        present(entries: entries, on: screen)
+        present(entries: entries, reverse: false, holdMode: false, on: screen)
     }
 
-    func present(entries: [SwitcherEntry], on screen: NSScreen?) {
-        allEntries = entries
+    func present(entries: [SwitcherEntry], reverse: Bool, holdMode: Bool, on screen: NSScreen?) {
+        guard !entries.isEmpty else {
+            dismiss()
+            return
+        }
+        self.holdMode = holdMode
+        self.entries = entries
         thumbCache.removeAll()
-        searchField.stringValue = ""
+        selectedIndex = WindowSwitcherLayout.initialSelection(count: entries.count, reverse: reverse)
+
         let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
         let visible = targetScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let w = min(680, max(440, visible.width - 48))
-        let h = min(430, max(280, visible.height - 96))
-        let x = floor(visible.midX - w / 2)
-        let y = floor(visible.midY - h / 2 + 24)
-        setFrame(CGRect(x: x, y: y, width: w, height: h), display: false)
-        surface.frame = CGRect(origin: .zero, size: frame.size)
-        layoutViews()
-        applyFilter()
-        installTableTracking()
+        rebuildLayout(in: visible)
+        rebuildCards()
+        updateFooter()
+        loadThumbnails()
         invalidateShadow()
-        makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        makeFirstResponder(searchField)
+
+        if holdMode {
+            orderFrontRegardless()
+        } else {
+            makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
-    func refreshEntries(_ entries: [SwitcherEntry]) {
+    func refreshEntries(_ updated: [SwitcherEntry]) {
         guard isVisible else { return }
-        allEntries = entries
-        applyFilter(preserveSelection: true)
+        if updated.isEmpty {
+            dismiss()
+            return
+        }
+        let prevID = selectedEntry?.id
+        entries = updated
+        if let prevID, let idx = entries.firstIndex(where: { $0.id == prevID }) {
+            selectedIndex = idx
+        } else {
+            selectedIndex = min(max(0, selectedIndex), entries.count - 1)
+        }
+        let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        rebuildLayout(in: visible)
+        rebuildCards()
+        updateFooter()
+        loadThumbnails()
+    }
+
+    func step(_ delta: Int) {
+        guard isVisible, !entries.isEmpty else { return }
+        selectedIndex = WindowSwitcherLayout.steppedIndex(current: selectedIndex, delta: delta, count: entries.count)
+        syncSelection()
+    }
+
+    func stepRow(_ delta: Int) {
+        guard isVisible, !entries.isEmpty else { return }
+        let target = selectedIndex + delta * layout.columns
+        if target >= 0 && target < entries.count {
+            selectedIndex = target
+        } else {
+            selectedIndex = WindowSwitcherLayout.steppedIndex(current: selectedIndex, delta: delta > 0 ? 1 : -1, count: entries.count)
+        }
+        syncSelection()
+    }
+
+    func commitSelection() {
+        guard isVisible else { return }
+        let chosen = selectedEntry
+        dismiss()
+        if let chosen {
+            onAction?(.activate(chosen.id))
+        }
+    }
+
+    func closeSelected() {
+        guard isVisible, let entry = selectedEntry else { return }
+        onAction?(.close(entry.id))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isVisible, let updated = self.reloadEntries?() else { return }
+                self.refreshEntries(updated)
+            }
+        }
+    }
+
+    func minimizeSelected() {
+        guard isVisible, let entry = selectedEntry, !entry.fullScreen else { return }
+        onAction?(.minimize(entry.id))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isVisible, let updated = self.reloadEntries?() else { return }
+                self.refreshEntries(updated)
+            }
+        }
     }
 
     func dismiss() {
         thumbTask?.cancel()
         thumbTask = nil
-        hoverRow = -1
+        holdMode = false
         if isVisible { orderOut(nil) }
+        onDismiss?()
     }
 
     override func cancelOperation(_ sender: Any?) { dismiss() }
 
     override func resignKey() {
         super.resignKey()
+        guard !holdMode else { return }
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.isKeyWindow else { return }
+                guard let self, !self.holdMode, !self.isKeyWindow else { return }
                 self.dismiss()
             }
         }
     }
 
-    private func layoutViews() {
-        let w = surface.bounds.width
-        let h = surface.bounds.height
-        let headerH: CGFloat = 48
-        searchIcon.frame = CGRect(x: 16, y: 15, width: 18, height: 18)
-        countLabel.frame = CGRect(x: w - 82, y: 16, width: 66, height: 16)
-        searchField.frame = CGRect(x: 42, y: 12, width: max(120, w - 130), height: 24)
-        divider.frame = CGRect(x: 12, y: headerH, width: w - 24, height: 1)
-
-        let bodyY = headerH + 1
-        let bodyH = max(80, h - bodyY - 8)
-        let showPreview = w >= 560
-        let listW = showPreview ? floor(w * 0.54) : w - 12
-        scroll.frame = CGRect(x: 6, y: bodyY + 4, width: listW - 6, height: bodyH - 4)
-        table.tableColumns.first?.width = max(120, scroll.frame.width - 4)
-        verticalDivider.isHidden = !showPreview
-        previewBox.isHidden = !showPreview
-        if showPreview {
-            verticalDivider.frame = CGRect(x: listW + 4, y: bodyY + 8, width: 1, height: bodyH - 12)
-            previewBox.frame = CGRect(x: listW + 6, y: bodyY, width: w - listW - 10, height: bodyH)
-        }
-    }
-
-    private func installTableTracking() {
-        if let tracking { scroll.removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited],
-                                  owner: self, userInfo: nil)
-        scroll.addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        let pt = table.convert(event.locationInWindow, from: nil)
-        let row = table.row(at: pt)
-        if row != hoverRow {
-            updateHover(row)
-        }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        updateHover(-1)
-    }
-
-    private func updateHover(_ next: Int) {
-        if hoverRow >= 0, hoverRow < table.numberOfRows, let old = table.rowView(atRow: hoverRow, makeIfNecessary: false) as? SwitcherRowView {
-            old.hovered = false
-        }
-        hoverRow = next
-        if hoverRow >= 0, hoverRow < table.numberOfRows, let cur = table.rowView(atRow: hoverRow, makeIfNecessary: false) as? SwitcherRowView {
-            cur.hovered = true
-        }
-    }
-
-    private func applyFilter(preserveSelection: Bool = false) {
-        let prevID = preserveSelection && table.selectedRow >= 0 && table.selectedRow < filtered.count
-            ? filtered[table.selectedRow].id : nil
-        filtered = WindowSwitcherFilter.filter(allEntries, query: searchField.stringValue)
-        countLabel.stringValue = "\(filtered.count) 扇"
-        table.reloadData()
-        if !filtered.isEmpty {
-            let targetRow = prevID.flatMap { id in filtered.firstIndex { $0.id == id } } ?? 0
-            table.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
-            table.scrollRowToVisible(targetRow)
-        }
-        updatePreview()
-    }
-
     private var selectedEntry: SwitcherEntry? {
-        let row = table.selectedRow
-        guard row >= 0, row < filtered.count else { return nil }
-        return filtered[row]
+        guard selectedIndex >= 0, selectedIndex < entries.count else { return nil }
+        return entries[selectedIndex]
     }
 
-    private func updatePreview() {
+    private func rebuildLayout(in visible: CGRect) {
+        layout = WindowSwitcherLayout(count: entries.count, available: visible.size)
+        let size = layout.panelSize
+        let x = floor(visible.midX - size.width / 2)
+        let y = floor(visible.midY - size.height / 2 + 12)
+        setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: false)
+        surface.frame = CGRect(origin: .zero, size: size)
+
+        let pad = WindowSwitcherLayout.padding
+        let footerH = WindowSwitcherLayout.footerHeight
+        let scrollH = size.height - pad * 2 - footerH
+        let scrollX = floor((size.width - layout.contentSize.width) / 2)
+        scroll.frame = CGRect(x: scrollX, y: pad, width: layout.contentSize.width, height: scrollH)
+        gridContainer.frame = CGRect(origin: .zero, size: layout.contentSize)
+
+        let footerY = size.height - footerH
+        footerDivider.frame = CGRect(x: 16, y: footerY, width: size.width - 32, height: 1)
+        let hintW: CGFloat = min(230, size.width * 0.45)
+        footerHint.frame = CGRect(x: size.width - hintW - 18, y: footerY + 10, width: hintW, height: 15)
+        footerTitle.frame = CGRect(x: 18, y: footerY + 9, width: max(80, size.width - hintW - 44), height: 17)
+    }
+
+    private func rebuildCards() {
+        cards.forEach { $0.removeFromSuperview() }
+        cards.removeAll(keepingCapacity: true)
+        for (idx, entry) in entries.enumerated() {
+            let card = SwitcherCardView(index: idx, entry: entry, frame: layout.cardFrame(at: idx))
+            card.isSelected = idx == selectedIndex
+            if let src = entry.thumbnail, let cached = thumbCache[src] {
+                card.thumbnail = cached
+            }
+            card.onClick = { [weak self] clicked in
+                guard let self, clicked >= 0, clicked < self.entries.count else { return }
+                let chosen = self.entries[clicked]
+                self.dismiss()
+                self.onAction?(.activate(chosen.id))
+            }
+            gridContainer.addSubview(card)
+            cards.append(card)
+        }
+        scrollSelectedIntoView()
+    }
+
+    private func syncSelection() {
+        for (idx, card) in cards.enumerated() {
+            card.isSelected = idx == selectedIndex
+        }
+        scrollSelectedIntoView()
+        updateFooter()
+    }
+
+    private func scrollSelectedIntoView() {
+        guard selectedIndex >= 0, selectedIndex < cards.count else { return }
+        gridContainer.scrollToVisible(cards[selectedIndex].frame.insetBy(dx: -4, dy: -4))
+    }
+
+    private func updateFooter() {
+        guard let entry = selectedEntry else {
+            footerTitle.stringValue = ""
+            return
+        }
+        var parts = [entry.detail]
+        if entry.fullScreen { parts.append("原生全屏") }
+        else if let badge = entry.badge, !entry.detail.contains(badge) { parts.append(badge) }
+        footerTitle.stringValue = "\(entry.title)  —  \(parts.joined(separator: " · "))"
+    }
+
+    private func loadThumbnails() {
         thumbTask?.cancel()
         thumbTask = nil
-        guard let entry = selectedEntry else {
-            previewBox.show(nil, image: nil)
-            return
-        }
-        if let src = entry.thumbnail, let cached = thumbCache[src] {
-            previewBox.show(entry, image: cached)
-            return
-        }
-        previewBox.show(entry, image: nil)
-        guard let src = entry.thumbnail else { return }
+        let sources = entries.compactMap(\.thumbnail).filter { thumbCache[$0] == nil }
+        guard !sources.isEmpty else { return }
         thumbTask = Task { [weak self] in
-            await GroupThumbnails.load([src]) { source, cgImage in
+            await GroupThumbnails.load(sources) { source, cgImage in
                 guard let self, !Task.isCancelled else { return }
                 let img = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
                 self.thumbCache[source] = img
-                if self.selectedEntry?.thumbnail == source {
-                    self.previewBox.show(entry, image: img)
+                for card in self.cards where card.entry.thumbnail == source {
+                    card.thumbnail = img
                 }
             }
         }
-    }
-
-    @objc private func rowClicked() {
-        guard let entry = selectedEntry else { return }
-        dismiss()
-        onAction?(.activate(entry.id))
-    }
-
-    private func moveSelection(_ delta: Int) {
-        guard !filtered.isEmpty else { return }
-        let current = table.selectedRow
-        let next = current < 0 ? 0 : (current + delta + filtered.count) % filtered.count
-        table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
-        table.scrollRowToVisible(next)
-        updatePreview()
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if mods == .command, let entry = selectedEntry {
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "w":
-                onAction?(.close(entry.id))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                    if let updated = self?.reloadEntries?() { self?.refreshEntries(updated) }
-                }
-                return true
-            case "m":
-                onAction?(.minimize(entry.id))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                    if let updated = self?.reloadEntries?() { self?.refreshEntries(updated) }
-                }
-                return true
-            default:
-                if event.keyCode == 123 { // ⌘←
-                    dismiss()
-                    onAction?(.arrange(entry.id, .left))
-                    return true
-                }
-                if event.keyCode == 124 { // ⌘→
-                    dismiss()
-                    onAction?(.arrange(entry.id, .right))
-                    return true
-                }
-            }
-        }
-        if mods == .control {
-            if event.charactersIgnoringModifiers?.lowercased() == "n" { moveSelection(1); return true }
-            if event.charactersIgnoringModifiers?.lowercased() == "p" { moveSelection(-1); return true }
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    // MARK: - NSTextFieldDelegate
-
-    func controlTextDidChange(_ obj: Notification) {
-        applyFilter()
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        switch commandSelector {
-        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
-            moveSelection(1)
-            return true
-        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
-            moveSelection(-1)
-            return true
-        case #selector(NSResponder.insertNewline(_:)):
-            rowClicked()
-            return true
-        case #selector(NSResponder.cancelOperation(_:)):
-            dismiss()
-            return true
-        default:
-            return false
-        }
-    }
-
-    // MARK: - NSTableViewDataSource & Delegate
-
-    func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
-
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        SwitcherRowView()
-    }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let cell = (tableView.makeView(withIdentifier: SwitcherCellView.reuse, owner: nil) as? SwitcherCellView)
-            ?? SwitcherCellView()
-        cell.configure(filtered[row])
-        return cell
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        updatePreview()
     }
 }

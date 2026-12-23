@@ -201,7 +201,7 @@ final class AIActivityMonitorTests: XCTestCase {
         XCTAssertEqual(info?.summary, "执行命令")
     }
 
-    func testSwitcherFilterMatchesAIStatusKeywords() {
+    func testSwitcherEntryRetainsAIActivityAndFullScreenFlag() {
         let ai = AIActivityInfo(
             appKey: "antigravity",
             state: .needsInput,
@@ -210,41 +210,25 @@ final class AIActivityMonitorTests: XCTestCase {
             updatedAt: Date(),
             source: .antigravityTranscript
         )
-        let e1 = SwitcherEntry(
+        let entry = SwitcherEntry(
             id: UUID(),
             title: "WindowBar Workspace",
             appName: "Antigravity",
             englishAppName: "Antigravity",
             displayName: "主屏",
             detail: "Antigravity",
-            badge: nil,
+            badge: "全屏",
+            fullScreen: true,
             aiActivity: ai,
             icon: NSImage(),
             focused: false,
             minimized: false,
             thumbnail: nil,
-            recencyRank: -30
-        )
-        let e2 = SwitcherEntry(
-            id: UUID(),
-            title: "Notes",
-            appName: "备忘录",
-            englishAppName: "Notes",
-            displayName: "主屏",
-            detail: "备忘录",
-            badge: nil,
-            aiActivity: nil,
-            icon: NSImage(),
-            focused: true,
-            minimized: false,
-            thumbnail: nil,
-            recencyRank: -10
+            recencyRank: 1
         )
 
-        let byState = WindowSwitcherFilter.filter([e1, e2], query: "待确认")
-        XCTAssertEqual(byState.map(\.id), [e1.id])
-
-        let byAI = WindowSwitcherFilter.filter([e1, e2], query: "ai")
-        XCTAssertEqual(byAI.map(\.id), [e1.id])
+        XCTAssertTrue(entry.fullScreen)
+        XCTAssertEqual(entry.aiActivity?.state, .needsInput)
+        XCTAssertEqual(entry.aiActivity?.compactPillText, "待确认")
     }
 }

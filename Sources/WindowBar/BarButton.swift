@@ -14,6 +14,7 @@ struct BarItem: Equatable {
     var help = ""
     var active = false
     var minimized = false
+    var fullScreen = false
     var members: [NSImage] = []
     var partiallyMinimized = false
     var canJoinGroup = true
@@ -462,6 +463,18 @@ final class BarButton: NSButton {
             let h: CGFloat = item.active || compact ? 3 : 4
             fill(NSRect(x: floor(bounds.midX - w/2), y: isFlipped ? bounds.height - h : 0, width: w, height: h),
                  h/2, ink.withAlphaComponent(Glass.accessible ? 1 : (dark ? 0.57 : 0.50)))
+        }
+        if item.fullScreen && !item.isFolder && !merging {
+            let badgeSize: CGFloat = compact ? 11 : (iconOnly ? 13 : 11)
+            let bx: CGFloat = iconOnly ? max(1, icon.minX) : max(2, icon.minX - 2)
+            let by: CGFloat = isFlipped
+                ? min(bounds.height - badgeSize - 1, icon.maxY - badgeSize + 1)
+                : max(1, icon.minY - 1)
+            let outer = CGRect(x: bx, y: by, width: badgeSize, height: badgeSize)
+            fill(outer, badgeSize / 2, NSColor.white.withAlphaComponent(0.92))
+            let inner = outer.insetBy(dx: 0.8, dy: 0.8)
+            fill(inner, inner.height / 2, NSColor(srgbRed: 0.16, green: 0.78, blue: 0.25, alpha: 1))
+            symbol("arrow.up.left.and.arrow.down.right", inner, .white, badgeSize * 0.56)
         }
         if item.isFolder && item.partiallyMinimized && !merging {
             let rect = CGRect(x: 2, y: isFlipped ? bounds.height - 12 : 2, width: 11, height: 10)

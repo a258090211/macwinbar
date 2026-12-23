@@ -16,7 +16,7 @@ struct TrackedWindow: Equatable {
     let title: String
     var frame: CGRect?
     let minimized: Bool
-    let fullScreen: Bool
+    var fullScreen: Bool
     var number: CGWindowID?
     var id = UUID()
     var available = true
@@ -92,7 +92,7 @@ enum AX {
         let title: String
         let frame: CGRect?
         let minimized: Bool?
-        let fullScreen: Bool
+        var fullScreen: Bool
         var controls = WindowControls()
         var controlsRead = false
         var layer: Int? = nil
@@ -128,6 +128,7 @@ enum AX {
             switch subrole {
             case kAXStandardWindowSubrole, kAXDialogSubrole: return true
             case nil, kAXUnknownSubrole:
+                if fullScreen { return true }
                 guard !title.isEmpty, let frame else { return false }
                 return frame.width >= 150 && frame.height >= 80
             default: return false
@@ -181,16 +182,21 @@ enum AX {
         var candidates: [(element: AXUIElement, info: WindowInfo, number: CGWindowID?)] = []
         candidates.reserveCapacity(elements.count)
         var needsMeta = false
+        let fullScreenSpaces = WindowServer.fullScreenSpaceIDs()
         for window in elements {
             setTimeout(window)
-            let info: WindowInfo
+            var info: WindowInfo
             switch readInfo(window, readControls: readControls) {
             case let .ok(value): info = value
             case .skip: continue
             case .transient: return nil
             }
-            guard info.isTask else { continue }
             let number = WindowServer.number(window)
+            if !info.fullScreen, let number, !fullScreenSpaces.isEmpty,
+               WindowServer.isInSpaces(number, spaces: fullScreenSpaces) {
+                info.fullScreen = true
+            }
+            guard info.isTask else { continue }
             if !info.fullScreen && info.minimized != true &&
                 (info.title.isEmpty || !info.controls.independent ||
                  (info.frame.map { $0.width < 200 || $0.height < 140 } ?? false)) {

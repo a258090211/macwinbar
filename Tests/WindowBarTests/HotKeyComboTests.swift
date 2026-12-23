@@ -6,13 +6,17 @@ import XCTest
 final class HotKeyComboTests: XCTestCase {
 
     func testDisplayStringFormatting() {
-        XCTAssertEqual(HotKeyCombo.defaultSwitcher.displayString, "⌥Space")
+        XCTAssertEqual(HotKeyCombo.defaultSwitcher.displayString, "⌘⇥")
+        XCTAssertEqual(HotKeyCombo.defaultSwitcher.primaryHoldCGFlags, .maskCommand)
+        XCTAssertFalse(HotKeyCombo.defaultSwitcher.includesShift)
 
         let allMods = HotKeyCombo(
             keyCode: UInt32(kVK_ANSI_K),
             modifiers: UInt32(controlKey | optionKey | shiftKey | cmdKey)
         )
         XCTAssertEqual(allMods.displayString, "⌃⌥⇧⌘K")
+        XCTAssertTrue(allMods.includesShift)
+        XCTAssertEqual(allMods.primaryHoldCGFlags, [.maskControl, .maskAlternate, .maskCommand])
 
         let cmdTab = HotKeyCombo(keyCode: UInt32(kVK_Tab), modifiers: UInt32(cmdKey))
         XCTAssertEqual(cmdTab.displayString, "⌘⇥")
