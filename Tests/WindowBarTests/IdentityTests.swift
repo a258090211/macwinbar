@@ -16,13 +16,15 @@ final class IdentityTests: XCTestCase {
     private var ledger = WindowIdentity()
     private func update(_ windows: [TrackedWindow], at time: Double = 0,
                         gone: Set<AXUIElement> = [], offScreen: [CGWindowID] = [],
-                        fullScreenIDs: Set<CGWindowID> = [],
+                        fullScreenSpaces: [CGWindowID: UInt64] = [:],
+                        displayUUIDs: [CGWindowID: String] = [:],
                         hidden: Bool = false) -> [TrackedWindow] {
         var list = [CGWindowID: WindowServer.Window]()
         for window in windows { list[window.number!] = .init(frame: bounds, onScreen: !window.minimized) }
         for number in offScreen { list[number] = .init(frame: bounds, onScreen: false) }
         return ledger.update(WindowSnapshot(windows: windows, focused: windows.first?.element), hidden: hidden,
-                             destroyed: gone, server: list, fullScreenIDs: fullScreenIDs, now: time).windows
+                             destroyed: gone, server: list, fullScreenSpaces: fullScreenSpaces,
+                             displayUUIDs: displayUUIDs, now: time).windows
     }
 
     func testMissingSnapshotPreservesGroupAndReturnsToSameSlot() {
@@ -78,14 +80,37 @@ final class IdentityTests: XCTestCase {
 
     func testNativeFullScreenWindowSurvivesOffSpaceAbsenceAndStaysClickable() {
         let start = update([window(one, 51)])
-        _ = update([], at: 1, offScreen: [51], fullScreenIDs: [51])
-        let held = update([], at: 25, offScreen: [51], fullScreenIDs: [51])
+        _ = update([], at: 1, offScreen: [51], fullScreenSpaces: [51: 42], displayUUIDs: [51: "DISP-2"])
+        let held = update([], at: 25, offScreen: [51], fullScreenSpaces: [51: 42], displayUUIDs: [51: "DISP-2"])
         XCTAssertEqual(held.count, 1)
         XCTAssertEqual(held[0].id, start[0].id)
         XCTAssertTrue(held[0].fullScreen)
         XCTAssertTrue(held[0].available)
+        XCTAssertEqual(held[0].fullScreenSpaceID, 42)
+        XCTAssertEqual(held[0].displayUUID, "DISP-2")
         // Once closed (disappears from WindowServer too), it is removed promptly.
         XCTAssertTrue(update([], at: 27).isEmpty)
+    }
+
+    func testFullScreenNativeTabsReuseSameSlotAndDoNotSpawnDuplicateWindows() {
+        var tab1 = window(one, 51)
+        tab1.fullScreen = true
+        tab1.fullScreenSpaceID = 77
+        let start = update([tab1])
+        XCTAssertEqual(start.count, 1)
+
+        var tab2 = window(two, 52)
+        tab2.fullScreen = true
+        tab2.fullScreenSpaceID = 77
+        let switched = update([tab2], at: 2, offScreen: [51], fullScreenSpaces: [51: 77, 52: 77])
+        XCTAssertEqual(switched.count, 1)
+        XCTAssertEqual(switched[0].id, start[0].id)
+        XCTAssertEqual(switched[0].number, 52)
+
+        // Stacked duplicate elements in the same full-screen Space & overlapping frame collapse to 1.
+        let deduped = AX.deduplicateFullScreenTabs([tab1, tab2], focused: two)
+        XCTAssertEqual(deduped.count, 1)
+        XCTAssertEqual(deduped[0].element, two)
     }
 
     func testDeduplicateAndHandleReordering() {

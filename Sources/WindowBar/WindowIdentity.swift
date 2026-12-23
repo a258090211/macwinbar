@@ -17,11 +17,21 @@ struct WindowIdentity {
         abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }
 
+    private static func overlapping(_ a: CGRect?, _ b: CGRect?) -> Bool {
+        guard let a, let b else { return true }
+        let inter = a.intersection(b)
+        guard !inter.isNull, inter.width > 0, inter.height > 0 else { return false }
+        let minArea = min(a.width * a.height, b.width * b.height)
+        guard minArea > 0 else { return true }
+        return (inter.width * inter.height) / minArea >= 0.5
+    }
+
     init(reopenPID: pid_t? = nil) { self.reopenPID = reopenPID }
 
     mutating func update(_ snapshot: WindowSnapshot, hidden: Bool, destroyed: Set<AXUIElement>,
                          server: [CGWindowID: WindowServer.Window]?,
-                         fullScreenIDs: Set<CGWindowID> = [],
+                         fullScreenSpaces: [CGWindowID: UInt64] = [:],
+                         displayUUIDs: [CGWindowID: String] = [:],
                          now: TimeInterval) -> WindowSnapshot {
         let old = records.filter { !$0.reopenApplication && !destroyed.contains($0.element) }
         var remaining = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
@@ -53,6 +63,15 @@ struct WindowIdentity {
             let matches = remaining.values.filter { $0.number == number }
             if matches.count == 1, let match = matches.first { inherit(i, match) }
         }
+        // Native tabs inside the same macOS full-screen Space share the Space and frame.
+        for i in unmatched.sorted() {
+            guard next[i].fullScreen, let space = next[i].fullScreenSpaceID else { continue }
+            let candidates = remaining.values.filter { prior in
+                let priorSpace = prior.fullScreenSpaceID ?? prior.number.flatMap { fullScreenSpaces[$0] }
+                return priorSpace == space && Self.overlapping(prior.frame, next[i].frame)
+            }
+            if candidates.count == 1, let match = candidates.first { inherit(i, match) }
+        }
         // AppKit native tabs alternate the visible window number. Require independent
         // evidence of a swap. Never merge two visible windows, even with identical frames.
         if !hidden, let server, let focused = snapshot.focused,
@@ -75,12 +94,23 @@ struct WindowIdentity {
         for var previous in old where remaining[previous.id] != nil {
             let since = missingSince[previous.id] ?? now
             let exists = previous.number.flatMap { server?[$0] } != nil
-            let inFullScreen = previous.fullScreen || previous.number.map { fullScreenIDs.contains($0) } == true
+            let fsSpace = previous.number.flatMap { fullScreenSpaces[$0] } ?? previous.fullScreenSpaceID
+            let inFullScreen = previous.fullScreen || fsSpace != nil
+            // If another tab in the same full-screen Space is already present in `next`,
+            // do not keep the inactive tab as a separate window.
+            if inFullScreen, let fsSpace, next.contains(where: {
+                $0.fullScreen && $0.fullScreenSpaceID == fsSpace && Self.overlapping($0.frame, previous.frame)
+            }) {
+                continue
+            }
             // Give an ordinary empty scan time to recover. Keep known minimized
             // or macOS native full-screen documents while the server can still account for them.
             guard now - since < (exists ? 5 : 0.9) || (exists && (previous.minimized || hidden || inFullScreen)) else { continue }
             if inFullScreen && exists {
                 previous.fullScreen = true
+                if let fsSpace { previous.fullScreenSpaceID = fsSpace }
+                if let num = previous.number, let uuid = displayUUIDs[num] { previous.displayUUID = uuid }
+                if let num = previous.number, let srvFrame = server?[num]?.frame { previous.frame = srvFrame }
                 previous.available = previous.number != nil
             } else {
                 previous.available = false

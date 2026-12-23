@@ -18,6 +18,7 @@ struct Display: Equatable {
     let visible: CGRect
     let primaryTop: CGFloat
     var screenID: UInt32 = 0
+    var uuid: String = ""
     var name: String = ""
 
     func bar(width: CGFloat) -> CGRect {
@@ -69,8 +70,17 @@ struct Display: Equatable {
             abs(frame.maxX - area.maxX) <= 3 && abs(frame.maxY - area.maxY) <= 3
     }
 
-    static func owner(of rect: CGRect?, among displays: [Display]) -> Int {
-        guard let rect, !displays.isEmpty else { return 0 }
+    static func owner(of rect: CGRect?, displayUUID: String? = nil, among displays: [Display]) -> Int {
+        guard !displays.isEmpty else { return 0 }
+        if let displayUUID, !displayUUID.isEmpty {
+            if displayUUID == "Main" { return 0 }
+            if let matched = displays.firstIndex(where: {
+                !$0.uuid.isEmpty && $0.uuid.caseInsensitiveCompare(displayUUID) == .orderedSame
+            }) {
+                return matched
+            }
+        }
+        guard let rect else { return 0 }
         var best = 0
         var largest: CGFloat = 0
         for (index, display) in displays.enumerated() {

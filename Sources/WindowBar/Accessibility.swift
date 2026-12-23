@@ -17,6 +17,8 @@ struct TrackedWindow: Equatable {
     var frame: CGRect?
     let minimized: Bool
     var fullScreen: Bool
+    var fullScreenSpaceID: UInt64? = nil
+    var displayUUID: String? = nil
     var number: CGWindowID?
     var id = UUID()
     var available = true
@@ -128,7 +130,6 @@ enum AX {
             switch subrole {
             case kAXStandardWindowSubrole, kAXDialogSubrole: return true
             case nil, kAXUnknownSubrole:
-                if fullScreen { return true }
                 guard !title.isEmpty, let frame else { return false }
                 return frame.width >= 150 && frame.height >= 80
             default: return false
@@ -182,42 +183,95 @@ enum AX {
         var candidates: [(element: AXUIElement, info: WindowInfo, number: CGWindowID?)] = []
         candidates.reserveCapacity(elements.count)
         var needsMeta = false
-        let fullScreenSpaces = WindowServer.fullScreenSpaceIDs()
+        let catalog = WindowServer.SpaceCatalog()
+        let hasFullScreenSpaces = !catalog.fullScreenSpaces.isEmpty
+        if hasFullScreenSpaces { needsMeta = true }
         for window in elements {
             setTimeout(window)
-            var info: WindowInfo
+            let info: WindowInfo
             switch readInfo(window, readControls: readControls) {
             case let .ok(value): info = value
             case .skip: continue
             case .transient: return nil
             }
-            let number = WindowServer.number(window)
-            if !info.fullScreen, let number, !fullScreenSpaces.isEmpty,
-               WindowServer.isInSpaces(number, spaces: fullScreenSpaces) {
-                info.fullScreen = true
-            }
             guard info.isTask else { continue }
-            if !info.fullScreen && info.minimized != true &&
+            let number = WindowServer.number(window)
+            if info.fullScreen || (!info.fullScreen && info.minimized != true &&
                 (info.title.isEmpty || !info.controls.independent ||
-                 (info.frame.map { $0.width < 200 || $0.height < 140 } ?? false)) {
+                 (info.frame.map { $0.width < 200 || $0.height < 140 } ?? false))) {
                 needsMeta = true
             }
             candidates.append((window, info, number))
         }
         let serverMeta = needsMeta ? WindowServer.meta(pid: pid) : nil
+        let focused = child(app, kAXFocusedWindowAttribute)
         var windows: [TrackedWindow] = []
         windows.reserveCapacity(candidates.count)
         for item in candidates {
             var info = item.info
-            if let number = item.number, let meta = serverMeta?[number] {
+            let meta = item.number.flatMap { serverMeta?[$0] }
+            if let meta {
                 info.layer = meta.layer
                 info.alpha = meta.alpha
             }
+            var fsSpace: UInt64?
+            if let number = item.number, hasFullScreenSpaces {
+                fsSpace = catalog.fullScreenSpace(for: number)
+            }
+            if !info.fullScreen, fsSpace != nil, info.subrole == kAXStandardWindowSubrole,
+               let meta, meta.layer == 0, meta.alpha >= 0.05,
+               meta.frame.width >= 200, meta.frame.height >= 150 {
+                info.fullScreen = true
+            }
+            if info.fullScreen, let meta, (meta.layer != 0 || meta.alpha < 0.05) {
+                continue
+            }
             guard info.isTask else { continue }
-            windows.append(TrackedWindow(element: item.element, pid: pid, title: info.title, frame: info.frame,
+            let frame = info.frame ?? meta?.frame
+            let displayUUID = fsSpace.flatMap { catalog.displayUUID(forSpace: $0) }
+                ?? item.number.flatMap { catalog.displayUUID(for: $0) }
+            windows.append(TrackedWindow(element: item.element, pid: pid, title: info.title, frame: frame,
                                          minimized: info.minimized ?? false, fullScreen: info.fullScreen,
+                                         fullScreenSpaceID: info.fullScreen ? fsSpace : nil,
+                                         displayUUID: displayUUID,
                                          number: item.number, controls: info.controls))
         }
-        return WindowSnapshot(windows: windows, focused: child(app, kAXFocusedWindowAttribute))
+        // Deduplicate stacked native tabs or helper windows sharing the same full-screen Space and frame.
+        windows = deduplicateFullScreenTabs(windows, focused: focused)
+        return WindowSnapshot(windows: windows, focused: focused)
+    }
+
+    private static func framesOverlapSignificantly(_ a: CGRect?, _ b: CGRect?) -> Bool {
+        guard let a, let b else { return true }
+        let inter = a.intersection(b)
+        guard !inter.isNull, inter.width > 0, inter.height > 0 else { return false }
+        let minArea = min(a.width * a.height, b.width * b.height)
+        guard minArea > 0 else { return true }
+        return (inter.width * inter.height) / minArea >= 0.5
+    }
+
+    static func deduplicateFullScreenTabs(_ windows: [TrackedWindow], focused: AXUIElement?) -> [TrackedWindow] {
+        var result: [TrackedWindow] = []
+        result.reserveCapacity(windows.count)
+        for window in windows {
+            guard window.fullScreen, let space = window.fullScreenSpaceID else {
+                result.append(window)
+                continue
+            }
+            if let existingIdx = result.firstIndex(where: {
+                $0.fullScreen && $0.fullScreenSpaceID == space && framesOverlapSignificantly($0.frame, window.frame)
+            }) {
+                let existing = result[existingIdx]
+                let preferIncoming = (window.element == focused && existing.element != focused)
+                    || (window.controls.main && !existing.controls.main && existing.element != focused)
+                    || (!window.title.isEmpty && existing.title.isEmpty && existing.element != focused)
+                if preferIncoming {
+                    result[existingIdx] = window
+                }
+            } else {
+                result.append(window)
+            }
+        }
+        return result
     }
 }

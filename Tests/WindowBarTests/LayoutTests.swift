@@ -40,6 +40,15 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(Display.owner(of: nil, among: screens), 0)
         XCTAssertEqual(Display.owner(of: CGRect(x: 6000, y: 0, width: 10, height: 10), among: screens), 0)
         XCTAssertEqual(extra.flipped(extra.flipped(extra.bar(width: 502))), extra.bar(width: 502))
+
+        var mainWithUUID = main
+        mainWithUUID.uuid = "UUID-MAIN"
+        var extraWithUUID = extra
+        extraWithUUID.uuid = "UUID-EXTRA"
+        let identified = [mainWithUUID, extraWithUUID]
+        XCTAssertEqual(Display.owner(of: nil, displayUUID: "UUID-EXTRA", among: identified), 1)
+        XCTAssertEqual(Display.owner(of: CGRect(x: 0, y: 0, width: 100, height: 100), displayUUID: "uuid-extra", among: identified), 1)
+        XCTAssertEqual(Display.owner(of: nil, displayUUID: "Main", among: identified), 0)
     }
 
     func testFolderIconsLeaveRoomForTitles() {

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let switcher = WindowSwitcher()
     private let switcherTap = SwitcherEventTap()
     private var focusHistory = WindowFocusHistory()
+    private var switcherDisplayIndex: Int?
     private let launchAtLogin = LaunchAtLogin()
     private let exposeClose = ExposeCloseController()
     private var monitorAIActivity = !UserDefaults.standard.bool(forKey: "disableAIActivity")
@@ -135,9 +136,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         aiActivity.start(monitorAIActivity)
         trash.onChange = { [weak self] in self?.scheduleRender() }
         if showTrash { trash.start() }
-        switcher.reloadEntries = { [weak self] in self?.switcherEntries() ?? [] }
+        switcher.reloadEntries = { [weak self] in
+            guard let self else { return [] }
+            return self.switcherEntries(forDisplay: self.switcherDisplayIndex)
+        }
         switcher.onAction = { [weak self] action in self?.handleSwitcherAction(action) }
-        switcher.onDismiss = { [weak self] in self?.switcherTap.setSwitcherOpen(false) }
+        switcher.onDismiss = { [weak self] in
+            self?.switcherDisplayIndex = nil
+            self?.switcherTap.setSwitcherOpen(false)
+        }
         switcherTap.onTrigger = { [weak self] reverse in self?.openWindowSwitcher(reverse: reverse, holdMode: true) }
         switcherTap.onStep = { [weak self] delta in self?.switcher.step(delta) }
         switcherTap.onStepRow = { [weak self] delta in self?.switcher.stepRow(delta) }
@@ -373,10 +380,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildPanels(force: Bool = true) {
         let screens = NSScreen.screens
         guard let top = screens.first?.frame.maxY else { return }
-        let displays = screens.map { screen in
-            Display(compact: compact, frame: screen.frame, visible: screen.visibleFrame, primaryTop: top,
-                    screenID: (screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0,
-                    name: screen.localizedName)
+        let displays = screens.map { screen -> Display in
+            let screenID = (screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            let uuid: String
+            if screenID != 0, let cfUUID = CGDisplayCreateUUIDFromDisplayID(screenID)?.takeRetainedValue() {
+                uuid = CFUUIDCreateString(nil, cfUUID) as String
+            } else {
+                uuid = ""
+            }
+            return Display(compact: compact, frame: screen.frame, visible: screen.visibleFrame, primaryTop: top,
+                           screenID: screenID, uuid: uuid, name: screen.localizedName)
         }
         guard force || displays != panels.map(\.display) else { return }
         let old = panels
@@ -549,7 +562,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             focusHistory.recordFocus(focusedWindow.id)
         }
         focusHistory.prune(keeping: Set(windows.map(\.id)))
-        let owners = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, Display.owner(of: $0.frame, among: displays)) })
+        let owners = Dictionary(uniqueKeysWithValues: windows.map {
+            ($0.id, Display.owner(of: $0.frame, displayUUID: $0.displayUUID, among: displays))
+        })
         let grouped = Set(order.slots.filter(\.isGroup).flatMap(\.members))
         let singles = windows.compactMap { window -> WindowLabels.Input? in
             let app = apps[window.pid]
@@ -651,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          trash: trashItem, showDesktop: desktopItem)
         }
         refreshMembers()
-        if switcher.isVisible { switcher.refreshEntries(switcherEntries()) }
+        if switcher.isVisible { switcher.refreshEntries(switcherEntries(forDisplay: switcherDisplayIndex)) }
         split.update(panels: panels, enabled: index.trusted && !hidden, topEnabled: topSplit)
         for pair in resumedPairs where split.resumePair(pair) { scheduleRender() }
         resumedPairs.removeAll()
@@ -673,7 +688,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if panels.count > 1 {
             let displays = panels.map(\.display)
             let screen = panels.firstIndex(of: panel)
-            let local = Set(index.windows.filter { Display.owner(of: $0.frame, among: displays) == screen }.map(\.id))
+            let local = Set(index.windows.filter {
+                Display.owner(of: $0.frame, displayUUID: $0.displayUUID, among: displays) == screen
+            }.map(\.id))
             slot.members.removeAll { !local.contains($0) }
         }
         return slot.members.isEmpty ? nil : slot
@@ -1208,7 +1225,7 @@ private extension AppDelegate {
 
     func host(for key: UUID) -> TaskbarPanel? {
         guard let window = index.windows.first(where: { $0.id == key }), !panels.isEmpty else { return nil }
-        return panels[Display.owner(of: window.frame, among: panels.map(\.display))]
+        return panels[Display.owner(of: window.frame, displayUUID: window.displayUUID, among: panels.map(\.display))]
     }
 
     /// A user may have hidden an entire app with Command-H. AppKit cannot
@@ -1357,7 +1374,7 @@ private extension AppDelegate {
             let elsewhere = spaces.contains(w.number) == false
             var detail = [app.localizedName ?? "应用"]
             var badge: String?
-            let ownerIndex = Display.owner(of: w.frame, among: displays)
+            let ownerIndex = Display.owner(of: w.frame, displayUUID: w.displayUUID, among: displays)
             let other = panels.indices.contains(ownerIndex) ? panels[ownerIndex] : nil
             if let other, other !== panel { detail.append(other.display.name); badge = "其他屏幕" }
             if split.isLinked(id) { detail.append("分屏联动"); badge = badge ?? "分屏" }
@@ -1518,7 +1535,7 @@ private extension AppDelegate {
             guard w.available, !w.minimized, !w.fullScreen, !w.reopenApplication,
                   let app = apps[w.pid], !app.isHidden,
                   spaces.contains(w.number) != false,
-                  Display.owner(of: w.frame, among: displays) == screenIdx else { return nil }
+                  Display.owner(of: w.frame, displayUUID: w.displayUUID, among: displays) == screenIdx else { return nil }
             return w.id
         }
         let hideTargets = targets(visibleIDs)
@@ -1552,17 +1569,21 @@ private extension AppDelegate {
         dismissAllPopovers()
         split.cancelGesture()
         index.reconcile()
-        let entries = switcherEntries()
+        let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let mouseScreenID = (mouseScreen?.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value
+        let targetDisplayIndex = mouseScreenID.flatMap { id in panels.firstIndex { $0.display.screenID == id } }
+        switcherDisplayIndex = targetDisplayIndex
+        let entries = switcherEntries(forDisplay: targetDisplayIndex)
         guard !entries.isEmpty else {
+            switcherDisplayIndex = nil
             switcherTap.setSwitcherOpen(false)
             return
         }
-        let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         switcherTap.setSwitcherOpen(true, holdMode: holdMode)
         switcher.present(entries: entries, reverse: reverse, holdMode: holdMode, on: mouseScreen)
     }
 
-    func switcherEntries() -> [SwitcherEntry] {
+    func switcherEntries(forDisplay displayIndex: Int? = nil) -> [SwitcherEntry] {
         let windows = index.windows
         let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
         let displays = panels.map(\.display)
@@ -1573,7 +1594,7 @@ private extension AppDelegate {
         let focus = index.focused
         let multiDisplay = displays.count > 1
 
-        var list: [SwitcherEntry] = []
+        var allList: [(owner: Int, entry: SwitcherEntry)] = []
         for (idx, (w, title)) in zip(windows, titles).enumerated() {
             guard let app = apps[w.pid] else { continue }
             let appName = app.localizedName ?? "应用"
@@ -1581,7 +1602,7 @@ private extension AppDelegate {
             let minimized = w.minimized || app.isHidden || !w.available
             let focused = focus == w.element && !minimized
             let elsewhere = spaces.contains(w.number) == false
-            let ownerIdx = Display.owner(of: w.frame, among: displays)
+            let ownerIdx = Display.owner(of: w.frame, displayUUID: w.displayUUID, among: displays)
             let displayName = displays.indices.contains(ownerIdx) ? displays[ownerIdx].name : ""
             var parts = [appName]
             if multiDisplay && !displayName.isEmpty { parts.append(displayName) }
@@ -1601,7 +1622,7 @@ private extension AppDelegate {
                 names: [appName, engName]
             )
             let rank = focused ? -1 : focusHistory.rank(of: w.id, fallback: idx)
-            list.append(SwitcherEntry(
+            allList.append((ownerIdx, SwitcherEntry(
                 id: w.id,
                 title: title,
                 appName: appName,
@@ -1616,9 +1637,16 @@ private extension AppDelegate {
                 minimized: minimized,
                 thumbnail: thumb,
                 recencyRank: rank
-            ))
+            )))
         }
-        return list.sorted { $0.recencyRank < $1.recencyRank }
+        let filtered: [SwitcherEntry]
+        if multiDisplay, let displayIndex {
+            let local = allList.filter { $0.owner == displayIndex }.map(\.entry)
+            filtered = local.isEmpty ? allList.map(\.entry) : local
+        } else {
+            filtered = allList.map(\.entry)
+        }
+        return filtered.sorted { $0.recencyRank < $1.recencyRank }
     }
 
     func handleSwitcherAction(_ action: WindowSwitcher.Action) {
@@ -1633,7 +1661,7 @@ private extension AppDelegate {
         case let .arrange(id, placement):
             guard let target = targets([id]).first else { return }
             let displays = panels.map(\.display)
-            let ownerIdx = Display.owner(of: target.window.frame, among: displays)
+            let ownerIdx = Display.owner(of: target.window.frame, displayUUID: target.window.displayUUID, among: displays)
             let display = displays.indices.contains(ownerIdx) ? displays[ownerIdx] : (currentPanel?.display ?? displays.first)
             if let display { perform(.arrange(placement, display), target.window) }
         }

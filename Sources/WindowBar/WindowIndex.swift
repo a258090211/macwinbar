@@ -198,7 +198,21 @@ final class WindowSource {
                     }
                     let hasMissing = result.map { !prior.isSubset(of: Set($0.windows.map(\.element))) } ?? false
                     let server = hasMissing ? WindowServer.list(pid: pid) : nil
-                    let fullScreenIDs = server.map { WindowServer.fullScreenWindowIDs(among: Array($0.keys)) } ?? []
+                    var fullScreenSpaces: [CGWindowID: UInt64] = [:]
+                    var displayUUIDs: [CGWindowID: String] = [:]
+                    if let server, !server.isEmpty {
+                        let catalog = WindowServer.SpaceCatalog()
+                        for number in server.keys {
+                            if let space = catalog.fullScreenSpace(for: number) {
+                                fullScreenSpaces[number] = space
+                                if let uuid = catalog.displayUUID(forSpace: space) {
+                                    displayUUIDs[number] = uuid
+                                }
+                            } else if let uuid = catalog.displayUUID(for: number) {
+                                displayUUIDs[number] = uuid
+                            }
+                        }
+                    }
                     DispatchQueue.main.async { [weak self] in
                         MainActor.assumeIsolated {
                             guard let self, !self.lifecycle.isStopped else { return }
@@ -210,7 +224,8 @@ final class WindowSource {
                                 (self.snapshot.windows.isEmpty || self.missedReads >= 3)
                             if let result = result ?? (unavailable ? WindowSnapshot(windows: [], focused: nil) : nil) {
                                 let snapshot = self.identity.update(result, hidden: self.app.isHidden,
-                                    destroyed: self.destroyed, server: server, fullScreenIDs: fullScreenIDs,
+                                    destroyed: self.destroyed, server: server,
+                                    fullScreenSpaces: fullScreenSpaces, displayUUIDs: displayUUIDs,
                                     now: ProcessInfo.processInfo.systemUptime)
                                 self.destroyed.removeAll()
                                 self.retryGeneration += 1

@@ -160,8 +160,23 @@ final class WindowFilterTests: XCTestCase {
         )
         XCTAssertTrue(minimized.isTask)
 
-        // Native full-screen window remains tracked even with unknown/nil subrole or empty title
+        // Native full-screen standard window remains tracked
         let nativeFullScreen = AX.WindowInfo(
+            role: kAXWindowRole,
+            subrole: kAXStandardWindowSubrole,
+            title: "Google Chrome",
+            frame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            minimized: false,
+            fullScreen: true,
+            controls: standard,
+            controlsRead: true,
+            layer: 0,
+            alpha: 1.0
+        )
+        XCTAssertTrue(nativeFullScreen.isTask)
+
+        // Untitled unknown-subrole full-screen toolbar/overlay window must NOT be tracked as a separate task
+        let fullScreenOverlay = AX.WindowInfo(
             role: kAXWindowRole,
             subrole: nil,
             title: "",
@@ -173,6 +188,6 @@ final class WindowFilterTests: XCTestCase {
             layer: 0,
             alpha: 1.0
         )
-        XCTAssertTrue(nativeFullScreen.isTask)
+        XCTAssertFalse(fullScreenOverlay.isTask)
     }
 }
