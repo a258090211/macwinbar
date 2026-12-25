@@ -131,6 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.setFastSwitching(fastSwitching)
         actions.setPreciseFocus(preciseFocus)
         badges.changed = { [weak self] in self?.scheduleRender() }
+        badges.knownApps = { [weak self] in
+            guard let self else { return [] }
+            let urls = self.launcher.visiblePins + self.launcher.drawer
+            return urls.map { (url: $0, name: self.launcher.name($0)) }
+        }
         badges.start(mirrorBadges)
         aiActivity.changed = { [weak self] in self?.scheduleRender() }
         aiActivity.start(monitorAIActivity)
@@ -192,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             let bundleIDs = app.bundleIdentifier.map { [$0] } ?? []
                             let urls = app.bundleURL.map { [$0] } ?? []
                             let names = app.localizedName.map { [$0] } ?? []
-                            self.badges.markSeen(urls: urls, names: names)
+                            self.badges.markSeen(urls: urls, names: names, bundleIDs: bundleIDs)
                             self.aiActivity.markSeen(bundleIDs: bundleIDs, urls: urls, names: names)
                         }
                     }
@@ -547,7 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
         badges.ingestWindowTitles(windows.map { w in
             let app = apps[w.pid]
-            return (url: app?.bundleURL, appName: app?.localizedName ?? "", title: w.title, isActive: app?.isActive == true)
+            return (url: app?.bundleURL, appName: app?.localizedName ?? "", bundleID: app?.bundleIdentifier, title: w.title, isActive: app?.isActive == true)
         })
         legacy = legacy.filter { id in
             guard let w = windows.first(where: { $0.id == id }) else { return false }
@@ -598,7 +603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let memberNames = members.compactMap { apps[$0.0.pid]?.localizedName }
                     let memberBundleIDs = members.compactMap { apps[$0.0.pid]?.bundleIdentifier }
                     if !slot.isGroup, let url = urls.first, launcher.inDrawer(url) { return nil }
-                    let badge = badges.newBadge(for: urls, names: memberNames)
+                    let badge = badges.newBadge(for: urls, names: memberNames, bundleIDs: memberBundleIDs)
                     let badgeAttention = badge != nil
                     let ai = aiActivity.activity(bundleIDs: memberBundleIDs, urls: urls, names: memberNames)
                     let icons = members.map { window, _ in
@@ -627,7 +632,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                        badge: badge, badgeAttention: badgeAttention, aiActivity: ai, applications: urls)
                     }
                     let baseHelp = name == title ? title : "\(name)\n\(title)"
-                    let fullHelp = first.fullScreen ? "\(baseHelp)\n原生全屏（点击切换，无法最小化）" : baseHelp
+                    let suffix = badges.tooltipSuffix(for: urls, names: memberNames, bundleIDs: memberBundleIDs)
+                    let screenHelp = first.fullScreen ? "\(baseHelp)\n原生全屏（点击切换，无法最小化）" : baseHelp
+                    let fullHelp = suffix.map { "\(screenHelp)\n\($0)" } ?? screenHelp
                     return BarItem(id: .task(slot.id), title: title, icon: icons.first,
                                    help: fullHelp, active: active && !minimized,
                                    minimized: minimized, fullScreen: first.fullScreen,
@@ -642,11 +649,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let urls = [app.bundleURL].compactMap { $0 }
                     let names = [app.localizedName].compactMap { $0 }
                     let bundleIDs = [app.bundleIdentifier].compactMap { $0 }
+                    let badge = badges.newBadge(for: urls, names: names, bundleIDs: bundleIDs)
                     let ai = aiActivity.activity(bundleIDs: bundleIDs, urls: urls, names: names)
                     return BarItem(id: .app(app.processIdentifier), title: app.localizedName ?? "应用",
                                    icon: app.bundleURL.map(launcher.icon), active: app.isActive, minimized: app.isHidden,
                                    caption: titleMode == .always ? .original : .icon,
-                                   aiActivity: ai, applications: urls)
+                                   badge: badge, badgeAttention: badge != nil, aiActivity: ai, applications: urls)
                 }
             }
             let trashItem: BarItem? = showTrash ? BarItem(
@@ -1044,6 +1052,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func canQuit(_ app: NSRunningApplication) -> Bool {
+        !app.isTerminated
+            && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            && app.bundleIdentifier != "com.apple.finder"
+    }
+
+    private func runningApplications(for url: URL) -> [NSRunningApplication] {
+        let std = url.standardizedFileURL.path
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return NSWorkspace.shared.runningApplications.filter { app in
+            guard canQuit(app),
+                  app.activationPolicy == .regular || app.activationPolicy == .accessory,
+                  let appURL = app.bundleURL else { return false }
+            let appStd = appURL.standardizedFileURL.path
+            return appStd == std || appStd == resolved || appURL.resolvingSymlinksInPath().standardizedFileURL.path == resolved
+        }
+    }
+
+    private func quitApplications(_ apps: [NSRunningApplication]) {
+        var pids: [pid_t] = []
+        var seen = Set<pid_t>()
+        for app in apps where canQuit(app) && seen.insert(app.processIdentifier).inserted {
+            app.terminate()
+            pids.append(app.processIdentifier)
+        }
+        guard !pids.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.index.reconcile()
+                for pid in pids { self.index.refresh(pid: pid) }
+            }
+        }
+    }
+
     private func appMenu(_ url: URL) -> NSMenu {
         let menu = NSMenu()
         if Launcher.isApplication(url) {
@@ -1053,6 +1096,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.command("浏览文件夹", symbol: "list.bullet") { [weak self] in self?.browse(url) }
         }
         addPinOption(url, to: menu)
+        if Launcher.isApplication(url) {
+            let running = runningApplications(for: url)
+            if !running.isEmpty {
+                menu.addItem(.separator())
+                menu.command("完全退出应用", symbol: "power") { [weak self] in self?.quitApplications(running) }
+            }
+        }
         return menu
     }
 
@@ -1093,6 +1143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         if let url = app?.bundleURL { addPinOption(url, to: menu) }
         add("关闭窗口", "xmark", .close)
+        if let app, canQuit(app) {
+            menu.command("完全退出应用", symbol: "power") { [weak self] in self?.quitApplications([app]) }
+        }
         return menu
     }
 
@@ -1696,6 +1749,12 @@ private extension AppDelegate {
         menu.command("拆分窗口组", symbol: "rectangle.split.2x1") { [weak self, weak panel] in
             guard let self, let panel, self.panels.contains(panel) else { return }
             self.extract(Set(slot.members), from: id, on: panel)
+        }
+        var seenPIDs = Set<pid_t>()
+        let quittable = targets(slot.members).map(\.app).filter { canQuit($0) && seenPIDs.insert($0.processIdentifier).inserted }
+        if !quittable.isEmpty {
+            let title = quittable.count == 1 ? "完全退出应用" : "完全退出组内应用"
+            menu.command(title, symbol: "power") { [weak self] in self?.quitApplications(quittable) }
         }
         return menu
     }
