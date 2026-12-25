@@ -2,7 +2,7 @@
 
 一个 macOS 底部任务栏，用图标和标题区分每个窗口。点单个窗口可直达，点窗口组可一起显示成员。默认保留窗口位置。可以主动排列、跨屏移动或开启最大化避让。支持 Apple 芯片 Mac，要求 macOS 14 或更高版本。
 
-[下载最新版](https://github.com/a258090211/macwinbar/releases/latest) · [0.12.1 安装包](https://github.com/a258090211/macwinbar/releases/download/v0.12.1/WindowBar-0.12.1-arm64.zip) · [更新说明](Releases/0.12.1.md)
+[下载最新版](https://github.com/a258090211/macwinbar/releases/latest) · [0.12.2 安装包](https://github.com/a258090211/macwinbar/releases/download/v0.12.2/WindowBar-0.12.2-arm64.zip) · [更新说明](Releases/0.12.2.md)
 
 ![常规任务栏预览，访达和 Safari 复用固定位置](Docs/WindowBar.png)
 
@@ -12,13 +12,13 @@
 
 ## 安装与更新
 
-已安装 WindowBar 0.4.0 或更新版本的用户可以打开顶部菜单栏 WindowBar 图标或右键任务栏空白处选择「检查更新…」升级到 0.12.1。
+已安装 WindowBar 0.4.0 或更新版本的用户可以打开顶部菜单栏 WindowBar 图标或右键任务栏空白处选择「检查更新…」升级到 0.12.2。
 
 1. 在 [Releases](https://github.com/a258090211/macwinbar/releases/latest) 下载名称以 `-arm64.zip` 结尾的应用压缩包。解压，将 `WindowBar.app` 移到「应用程序」后打开。已运行 0.3.1 或更早版本的用户请先退出旧版本。
 2. 初次切换窗口需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许 WindowBar。仅窗口组缩略图需要额外的屏幕录制权限。
 3. 在顶部菜单栏 WindowBar 图标或右键任务栏空白处选择「检查更新…」。默认每天检查一次，可在「设置 → 系统与更新」中关闭「自动检查更新」。有新版本时，菜单栏图标会变成下载箭头。点击「查看更新」后可以阅读变更并决定是否安装。
 
-**签名说明**　0.12.1 使用本地代码签名，未通过 Apple Developer ID 签名或公证，首次打开时 macOS 可能阻止启动。请先核对发布来源和 `SHA256SUMS`，并阅读 [Apple 对未知开发者应用的说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。校验和可用 `shasum -a 256 WindowBar-0.12.1-arm64.zip` 计算。
+**签名说明**　0.12.2 使用本地代码签名，未通过 Apple Developer ID 签名或公证，首次打开时 macOS 可能阻止启动。请先核对发布来源和 `SHA256SUMS`，并阅读 [Apple 对未知开发者应用的说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。校验和可用 `shasum -a 256 WindowBar-0.12.2-arm64.zip` 计算。
 
 应用内更新采用 [Sparkle](https://sparkle-project.org/documentation/) 2.11.0。检查时从 GitHub Releases 获取签名的更新清单，验证应用标识和 Ed25519 签名，解压前验证下载的压缩包。检查更新不发送窗口内容、文稿标题或系统配置报告。更新并重新启动时，应用尝试在三分钟内接回仍然存在的窗口顺序、分组和程序坞替代模式。交接记录只使用临时窗口标识，用过即删除。
 

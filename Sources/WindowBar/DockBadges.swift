@@ -123,7 +123,15 @@ final class DockBadges {
     struct RawSnapshot: Equatable, Sendable {
         var byPath: [String: BadgeReading] = [:]
         var byTitle: [String: BadgeReading] = [:]
+        var byBundleID: [String: BadgeReading] = [:]
     }
+
+    private typealias CopyRunningAppsFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private typealias CopyAppInfoFn = @convention(c) (Int32, CFTypeRef, CFArray?) -> Unmanaged<CFDictionary>?
+    private nonisolated static let lsCopyRunningApps: CopyRunningAppsFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_LSCopyRunningApplicationArray")
+        .map { unsafeBitCast($0, to: CopyRunningAppsFn.self) }
+    private nonisolated static let lsCopyAppInfo: CopyAppInfoFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_LSCopyApplicationInformation")
+        .map { unsafeBitCast($0, to: CopyAppInfoFn.self) }
 
     private let queue = DispatchQueue(label: "local.windowbar.badges", qos: .utility)
     private var timer: Timer?
@@ -131,6 +139,7 @@ final class DockBadges {
     private var sleeping = false
     private var generation = 0
     private var busy = false
+    private var hasFirstRefresh = false
     private var observedDockPID: pid_t = 0
     nonisolated(unsafe) private var dockObserver: AXObserver?
     nonisolated(unsafe) private var wakeObservers: [NSObjectProtocol] = []
@@ -173,11 +182,13 @@ final class DockBadges {
         detachDockObserver()
         guard enabled else {
             let hadAny = !tracker.deltas.isEmpty
+            hasFirstRefresh = false
             rawSnapshot = RawSnapshot()
             tracker = UnreadTracker()
             if hadAny { changed() }
             return
         }
+        hasFirstRefresh = false
         scheduleTimerIfNeeded()
         refresh()
     }
@@ -203,9 +214,9 @@ final class DockBadges {
         timer = t
     }
 
-    /// Reconcile window-title unread counts alongside Dock readings (called during render/window updates).
+    /// Reconcile window-title unread counts alongside Dock/LaunchServices readings (called during render/window updates).
     func ingestWindowTitles(_ windows: [(url: URL?, appName: String, title: String, isActive: Bool)]) {
-        guard enabled else { return }
+        guard enabled, hasFirstRefresh else { return }
         var combined = mergedKeys(from: rawSnapshot)
         var activeKeys = currentActiveAppKeys()
         for w in windows {
@@ -230,19 +241,24 @@ final class DockBadges {
     }
 
     func refresh() {
-        guard enabled, !sleeping, !busy, AXIsProcessTrusted(),
-              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
-                  .first(where: { $0.bundleURL?.path == "/System/Library/CoreServices/Dock.app" }),
-              !dock.isTerminated else { return }
-        let pid = dock.processIdentifier
-        guard pid > 1 else { return }
-        if observedDockPID != pid {
-            attachDockObserver(pid: pid)
+        guard enabled, !sleeping, !busy else { return }
+        let trusted = AXIsProcessTrusted()
+        let dockPID: pid_t?
+        if trusted,
+           let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+               .first(where: { $0.bundleURL?.path == "/System/Library/CoreServices/Dock.app" }),
+           !dock.isTerminated, dock.processIdentifier > 1 {
+            dockPID = dock.processIdentifier
+            if observedDockPID != dock.processIdentifier {
+                attachDockObserver(pid: dock.processIdentifier)
+            }
+        } else {
+            dockPID = nil
         }
         let token = generation
         busy = true
         queue.async { [weak self] in
-            let next = Self.read(pid: pid)
+            let next = Self.readCombined(dockPID: dockPID)
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -252,6 +268,7 @@ final class DockBadges {
                         return
                     }
                     guard let next else { return }
+                    self.hasFirstRefresh = true
                     self.rawSnapshot = next
                     let before = self.tracker.deltas
                     self.tracker.update(
@@ -271,14 +288,17 @@ final class DockBadges {
         var out: [String: BadgeReading] = [:]
         for (path, reading) in snap.byPath { out["p:" + path] = reading }
         for (title, reading) in snap.byTitle { out["t:" + title] = reading }
+        for (bid, reading) in snap.byBundleID { out["b:" + bid] = reading }
         return out
     }
 
     private func currentActiveAppKeys() -> Set<String> {
-        guard let front = NSWorkspace.shared.frontmostApplication else { return [] }
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              !front.isHidden, front.activationPolicy == .regular else { return [] }
         let urls = front.bundleURL.map { [$0] } ?? []
         let names = front.localizedName.map { [$0] } ?? []
-        return Set(Self.keys(for: urls, names: names))
+        let bundleIDs = front.bundleIdentifier.map { [$0] } ?? []
+        return Set(Self.keys(for: urls, names: names, bundleIDs: bundleIDs))
     }
 
     private func newlyLaunchedAppKeys() -> Set<String> {
@@ -321,6 +341,60 @@ final class DockBadges {
             self.dockObserver = nil
         }
         observedDockPID = 0
+    }
+
+    /// Reads LaunchServices `StatusLabel` for all running apps (including `.accessory` apps like WeChat
+    /// when its main window is closed or not pinned in Dock) and merges with Dock AX readings.
+    nonisolated static func readCombined(dockPID: pid_t?) -> RawSnapshot? {
+        let ls = readLaunchServices()
+        let dock = dockPID.flatMap { read(pid: $0) }
+        guard ls != nil || dock != nil else { return nil }
+        return mergeSnapshots(primary: ls ?? RawSnapshot(), fallback: dock ?? RawSnapshot())
+    }
+
+    nonisolated static func mergeSnapshots(primary: RawSnapshot, fallback: RawSnapshot) -> RawSnapshot {
+        var out = fallback
+        for (k, v) in primary.byPath { out.byPath[k] = v }
+        for (k, v) in primary.byTitle { out.byTitle[k] = v }
+        for (k, v) in primary.byBundleID { out.byBundleID[k] = v }
+        return out
+    }
+
+    nonisolated static func readLaunchServices() -> RawSnapshot? {
+        guard let copyRunning = lsCopyRunningApps, let copyInfo = lsCopyAppInfo,
+              let asns = copyRunning(-1)?.takeRetainedValue() as? [AnyObject] else { return nil }
+        var result = RawSnapshot()
+        for asn in asns {
+            guard let dict = copyInfo(-1, asn as CFTypeRef, nil)?.takeRetainedValue() as? [String: Any],
+                  let reading = parseLaunchServicesStatusLabel(dict["StatusLabel"]) else { continue }
+            if let path = dict["LSBundlePath"] as? String, !path.isEmpty {
+                let url = URL(fileURLWithPath: path)
+                for canonical in canonicalPaths(for: url) {
+                    result.byPath[canonical] = reading
+                }
+                let stem = normalizeTitle(url.deletingPathExtension().lastPathComponent)
+                if !stem.isEmpty { result.byTitle[stem] = reading }
+            }
+            if let bid = dict["CFBundleIdentifier"] as? String, !bid.isEmpty {
+                result.byBundleID[bid.lowercased()] = reading
+            }
+            for key in ["LSDisplayName", "CFBundleDisplayName", "CFBundleName"] {
+                if let name = dict[key] as? String {
+                    let normalized = normalizeTitle(name)
+                    if !normalized.isEmpty { result.byTitle[normalized] = reading }
+                }
+            }
+        }
+        return result
+    }
+
+    nonisolated static func parseLaunchServicesStatusLabel(_ raw: Any?) -> BadgeReading? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        if let dict = raw as? [String: Any] {
+            guard let label = dict["label"], !(label is NSNull) else { return nil }
+            return parseStatusLabel(label)
+        }
+        return parseStatusLabel(raw)
     }
 
     nonisolated static func read(pid: pid_t) -> RawSnapshot? {
@@ -433,12 +507,16 @@ final class DockBadges {
         title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    nonisolated static func keys(for urls: [URL], names: [String] = []) -> [String] {
+    nonisolated static func keys(for urls: [URL], names: [String] = [], bundleIDs: [String] = []) -> [String] {
         var result: [String] = []
         for url in urls {
             for p in canonicalPaths(for: url) { result.append("p:" + p) }
             let stem = normalizeTitle(url.deletingPathExtension().lastPathComponent)
             if !stem.isEmpty { result.append("t:" + stem) }
+        }
+        for bid in bundleIDs {
+            let b = bid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !b.isEmpty { result.append("b:" + b) }
         }
         for name in names {
             let n = normalizeTitle(name)

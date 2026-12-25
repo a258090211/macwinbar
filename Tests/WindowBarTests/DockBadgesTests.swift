@@ -80,4 +80,29 @@ final class DockBadgesTests: XCTestCase {
         tracker.markSeen([slack])
         XCTAssertNil(tracker.delta(for: [slack]))
     }
+
+    func testLaunchServicesStatusLabelParsingAndSnapshotMerging() {
+        XCTAssertEqual(DockBadges.parseLaunchServicesStatusLabel(["label": "3"])?.rawCount, 3)
+        XCTAssertEqual(DockBadges.parseLaunchServicesStatusLabel(["label": NSNumber(value: 12)])?.rawCount, 12)
+        XCTAssertEqual(DockBadges.parseLaunchServicesStatusLabel(["label": "•"])?.symbol, "•")
+        XCTAssertNil(DockBadges.parseLaunchServicesStatusLabel(["label": ""]))
+        XCTAssertNil(DockBadges.parseLaunchServicesStatusLabel(["label": "0"]))
+        XCTAssertNil(DockBadges.parseLaunchServicesStatusLabel(["label": NSNull()]))
+        XCTAssertNil(DockBadges.parseLaunchServicesStatusLabel(nil))
+
+        let ls = DockBadges.RawSnapshot(
+            byPath: ["/Applications/WeChat.app": BadgeReading(rawCount: 5)],
+            byTitle: ["微信": BadgeReading(rawCount: 5)],
+            byBundleID: ["com.tencent.xinwechat": BadgeReading(rawCount: 5)]
+        )
+        let dock = DockBadges.RawSnapshot(
+            byPath: ["/System/Applications/System Settings.app": BadgeReading(rawCount: 1)],
+            byTitle: ["系统设置": BadgeReading(rawCount: 1)],
+            byBundleID: [:]
+        )
+        let merged = DockBadges.mergeSnapshots(primary: ls, fallback: dock)
+        XCTAssertEqual(merged.byPath["/Applications/WeChat.app"]?.rawCount, 5)
+        XCTAssertEqual(merged.byPath["/System/Applications/System Settings.app"]?.rawCount, 1)
+        XCTAssertEqual(merged.byBundleID["com.tencent.xinwechat"]?.rawCount, 5)
+    }
 }

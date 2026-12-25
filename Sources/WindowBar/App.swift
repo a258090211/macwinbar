@@ -346,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if index.trusted != previouslyTrusted {
             exposeClose.start(exposeRightClickClose)
             updateSwitcherHotKey()
+            badges.refresh()
             if settings?.isVisible == true { refreshSettings() }
         }
     }
