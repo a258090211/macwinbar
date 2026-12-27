@@ -36,6 +36,14 @@ struct SettingsState: Equatable {
     var hoverPreview = true
     var showTrash = true
     var showDesktop = true
+    var showClockCalendar = true
+    var showWeather = true
+    var showControlCenter = true
+    var showSystemMonitor = true
+    var showNowPlaying = true
+    var showInputSource = true
+    var showVPN = true
+    var showAgentQuota = true
     var glass = true
     var supportsGlass = true
     var autoHide = false
@@ -66,6 +74,7 @@ struct SettingsState: Equatable {
 enum SettingsAction {
     case compact(Bool), titles(TitleMode), badges(Bool), aiActivity(Bool), openAIStatusDir, copyAIHookScript
     case hoverPreview(Bool), showTrash(Bool), showDesktop(Bool), glass(Bool), autoHide(Bool)
+    case showClockCalendar(Bool), showWeather(Bool), showControlCenter(Bool), showSystemMonitor(Bool), showNowPlaying(Bool), showInputSource(Bool), showVPN(Bool), showAgentQuota(Bool)
     case avoid(Bool), topSplit(Bool), switcherHotKey(Bool), switcherCombo(HotKeyCombo), resetSwitcherCombo, exposeRightClickClose(Bool), fast(Bool), precise(Bool)
     case favorites(Bool), resetFavorites, resetOrder
     case pinApp, pinFolder, addToDrawer, open(URL), unpin(URL), store(URL, Bool)
@@ -264,6 +273,16 @@ private struct SettingsView: View {
             if state.supportsGlass {
                 option("程序坞玻璃", "使用系统程序坞风格的透明材质。", \.glass, SettingsAction.glass)
             }
+        }
+        Section("底部系统托盘") {
+            option("时钟与日历", "在右下角显示时间与日期/休班，点击展开独立节假日月历浮窗。", \.showClockCalendar, SettingsAction.showClockCalendar)
+            option("天气预报", "在右下角显示实时天气图标与温度，点击展开独立天气预报浮窗。", \.showWeather, SettingsAction.showWeather)
+            option("控制中心", "集成 Wi-Fi、蓝牙、音量/输出设备、按应用独立调音、多屏亮度/DDC、防休眠、深色/夜览与键盘背光。", \.showControlCenter, SettingsAction.showControlCenter)
+            option("输入法切换", "在右下角区块显示当前输入法标识，左键选择输入法，右键一键循环切换。", \.showInputSource, SettingsAction.showInputSource)
+            option("代理 / VPN", "在右下角区块显示代理状态图标，左键打开节点与模式面板，右键快速切换规则/直连。", \.showVPN, SettingsAction.showVPN)
+            option("Agent 余量看板", "实时监测 Codex、Antigravity、Claude Code 等本地 Agent 配额余量与重置倒计时。", \.showAgentQuota, SettingsAction.showAgentQuota)
+            option("系统监控指标", "在任务栏右侧实时显示 CPU 与温度，点击展开完整硬件监控与风扇/电源控制。", \.showSystemMonitor, SettingsAction.showSystemMonitor)
+            option("正在播放", "自动识别当前音乐播放并支持点击展开控制浮窗，右键可一键播放/暂停。", \.showNowPlaying, SettingsAction.showNowPlaying)
         }
     }
 

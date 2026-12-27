@@ -110,6 +110,9 @@ struct StripLayout: Equatable {
     let gap: CGFloat
     let margin: CGFloat
     let clockWidth: CGFloat
+    let nowPlayingWidth: CGFloat
+    let monitorWidth: CGFloat
+    let controlCenterWidth: CGFloat
     let permissionWidth: CGFloat
     let drawerWidth: CGFloat
     let trashWidth: CGFloat
@@ -117,18 +120,27 @@ struct StripLayout: Equatable {
     static let more: CGFloat = 44
 
     init(screenWidth: CGFloat, preferredWidths: [CGFloat], compact: Bool,
-         permission: Bool, drawer: Bool = false, trash: Bool = false, showDesktop: Bool = false) {
+         permission: Bool, drawer: Bool = false, trash: Bool = false, showDesktop: Bool = false,
+         nowPlayingWidth: CGFloat = 0, monitorWidth: CGFloat = 0,
+         controlCenter: Bool = false, clockWidth: CGFloat = 0) {
         let count = preferredWidths.count
         self.compact = compact
         button = compact ? 34 : 40
         gap = 2
         margin = compact ? 6 : 7
-        clockWidth = 0
         let maxWidth = max(0, floor(min(screenWidth - 24, screenWidth * (compact ? 0.80 : 0.89))))
         drawerWidth = drawer && screenWidth >= 460 ? button : 0
         trashWidth = trash && screenWidth >= 520 ? button : 0
+        self.nowPlayingWidth = nowPlayingWidth > 0 && screenWidth >= 760 ? nowPlayingWidth : 0
+        self.monitorWidth = monitorWidth > 0 && screenWidth >= 820 ? monitorWidth : 0
+        self.controlCenterWidth = controlCenter && screenWidth >= 600 ? (compact ? 30 : 34) : 0
+        self.clockWidth = clockWidth > 0 && screenWidth >= 640 ? clockWidth : 0
         desktopWidth = showDesktop && screenWidth >= 560 ? (compact ? 22 : 26) : 0
-        let trailingParts = [drawerWidth, trashWidth, desktopWidth].filter { $0 > 0 }
+        let trailingParts = [
+            drawerWidth, trashWidth,
+            self.nowPlayingWidth, self.monitorWidth, self.controlCenterWidth, self.clockWidth,
+            desktopWidth
+        ].filter { $0 > 0 }
         let trailingItems = trailingParts.reduce(0, +) + CGFloat(max(0, trailingParts.count - 1)) * gap
         let trailing = margin + trailingItems
         let rawPermission: CGFloat = permission ? (screenWidth < 560 ? 38 : 118) : 0

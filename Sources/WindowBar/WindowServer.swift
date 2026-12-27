@@ -141,17 +141,34 @@ extension WindowServer {
     private typealias Connection = @convention(c) () -> Int32
     private typealias Desktops = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private typealias Membership = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias SetCurrentSpace = @convention(c) (Int32, CFString, UInt64) -> Void
+    private typealias RemoteToken = @convention(c) (AXUIElement) -> Unmanaged<CFData>?
+    private typealias RemoteElement = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
     private static let allSpacesMask: Int32 = 7
-    private static let connection = symbol("CGSMainConnectionID", as: Connection.self)
-    private static let desktops = symbol("CGSCopyManagedDisplaySpaces", as: Desktops.self)
-    private static let membership = symbol("CGSCopySpacesForWindows", as: Membership.self)
+    private static let connection = symbol("SLSMainConnectionID", as: Connection.self)
+        ?? symbol("CGSMainConnectionID", as: Connection.self)
+    private static let desktops = symbol("SLSCopyManagedDisplaySpaces", as: Desktops.self)
+        ?? symbol("CGSCopyManagedDisplaySpaces", as: Desktops.self)
+    private static let membership = symbol("SLSCopySpacesForWindows", as: Membership.self)
+        ?? symbol("CGSCopySpacesForWindows", as: Membership.self)
+    private static let setCurrentSpace = symbol("SLSManagedDisplaySetCurrentSpace", as: SetCurrentSpace.self)
+        ?? symbol("CGSManagedDisplaySetCurrentSpace", as: SetCurrentSpace.self)
+    private static let remoteToken = symbol("_AXUIElementRemoteTokenCreate", as: RemoteToken.self)
+    private static let remoteElement = symbol("_AXUIElementCreateWithRemoteToken", as: RemoteElement.self)
 
     private static let fullScreenSpaceType = 4
 
     struct SpaceCatalog {
+        struct DisplayInfo {
+            let identifier: String
+            let currentSpace: UInt64
+            let spaces: Set<UInt64>
+        }
+
         let activeSpaces: Set<UInt64>
         let fullScreenSpaces: Set<UInt64>
         let spaceToDisplay: [UInt64: String]
+        let displays: [DisplayInfo]
 
         init() {
             guard let cid = WindowServer.connection?(), cid != 0,
@@ -159,29 +176,39 @@ extension WindowServer {
                 activeSpaces = []
                 fullScreenSpaces = []
                 spaceToDisplay = [:]
+                displays = []
                 return
             }
             var active = Set<UInt64>()
             var fs = Set<UInt64>()
             var mapping = [UInt64: String]()
+            var displayList: [DisplayInfo] = []
             for row in rows {
                 let displayID = row["Display Identifier"] as? String
+                var currentID: UInt64? = nil
                 if let current = row["Current Space"] as? [String: Any],
                    let id = (current["ManagedSpaceID"] as? NSNumber)?.uint64Value {
                     active.insert(id)
+                    currentID = id
                 }
                 guard let spaces = row["Spaces"] as? [[String: Any]] else { continue }
+                var ids = Set<UInt64>()
                 for space in spaces {
                     guard let id = (space["ManagedSpaceID"] as? NSNumber)?.uint64Value else { continue }
+                    ids.insert(id)
                     if let displayID, !displayID.isEmpty { mapping[id] = displayID }
                     if (space["type"] as? NSNumber)?.intValue == WindowServer.fullScreenSpaceType {
                         fs.insert(id)
                     }
                 }
+                if let displayID, !displayID.isEmpty, let currentID, ids.contains(currentID) {
+                    displayList.append(DisplayInfo(identifier: displayID, currentSpace: currentID, spaces: ids))
+                }
             }
             activeSpaces = active
             fullScreenSpaces = fs
             spaceToDisplay = mapping
+            displays = displayList
         }
 
         func spaceIDs(for number: CGWindowID) -> [UInt64] {
@@ -189,6 +216,26 @@ extension WindowServer {
                   let spaces = WindowServer.membership?(cid, WindowServer.allSpacesMask, [number] as CFArray)?
                     .takeRetainedValue() as? [NSNumber] else { return [] }
             return spaces.map(\.uint64Value)
+        }
+
+        func isOnOtherSpace(_ number: CGWindowID) -> Bool {
+            guard !activeSpaces.isEmpty, !displays.isEmpty else { return false }
+            let memberships = Set(spaceIDs(for: number))
+            guard !memberships.isEmpty, memberships.isDisjoint(with: activeSpaces) else { return false }
+            let known = displays.reduce(into: Set<UInt64>()) { $0.formUnion($1.spaces) }
+            return memberships.isSubset(of: known)
+        }
+
+        func otherSpaceDestination(for number: CGWindowID) -> (display: String, space: UInt64)? {
+            guard !activeSpaces.isEmpty, !displays.isEmpty else { return nil }
+            let memberships = Set(spaceIDs(for: number))
+            guard !memberships.isEmpty, memberships.isDisjoint(with: activeSpaces) else { return nil }
+            for display in displays {
+                if let space = display.spaces.intersection(memberships).min() {
+                    return (display.identifier, space)
+                }
+            }
+            return nil
         }
 
         func fullScreenSpace(for number: CGWindowID) -> UInt64? {
@@ -253,6 +300,108 @@ extension WindowServer {
                 let area = ordinary[i].frame.intersection(ordinary[j].frame)
                 return area.width > 0 && area.height > 0
             }
+        }
+    }
+
+    /// Explicitly switches the target display to the window's Space if it resides on another Space,
+    /// waiting briefly for the asynchronous Space transition to settle before raising/focusing.
+    /// Must only be called on a background queue (never the main thread).
+    static func ensureCurrentSpace(for windowID: CGWindowID?) {
+        guard let windowID, windowID != 0,
+              let cid = connection?(), cid != 0,
+              let setCurrentSpace,
+              let dest = SpaceCatalog().otherSpaceDestination(for: windowID) else { return }
+        setCurrentSpace(cid, dest.display as CFString, dest.space)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if SpaceCatalog().activeSpaces.contains(dest.space) { return }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+    }
+
+    /// Bounded, thread-safe discovery of windows residing on other Spaces that `kAXWindowsAttribute`
+    /// omitted (common for Chromium/Electron apps). Only accepts live AX windows matching exact PID and CGWindowID.
+    final class OtherSpaceDiscovery: @unchecked Sendable {
+        static let shared = OtherSpaceDiscovery()
+
+        private struct State {
+            var targets: Set<CGWindowID>
+            var nextElement: UInt64 = 0
+            var limit: UInt64
+            var retryAfter: TimeInterval = 0
+        }
+
+        private let lock = NSLock()
+        private var states: [pid_t: State] = [:]
+
+        func discoverMissing(pid: pid_t, known: [AXUIElement], catalog: SpaceCatalog) -> [AXUIElement] {
+            guard let remoteToken = WindowServer.remoteToken,
+                  let remoteElement = WindowServer.remoteElement,
+                  !catalog.activeSpaces.isEmpty,
+                  let server = WindowServer.list(pid: pid), !server.isEmpty else { return [] }
+
+            let candidates = Set(server.keys.filter { catalog.isOnOtherSpace($0) })
+            guard !candidates.isEmpty else {
+                lock.withLock { states.removeValue(forKey: pid) }
+                return []
+            }
+            let knownIDs = Set(known.compactMap(WindowServer.number))
+            let missing = candidates.subtracting(knownIDs)
+            guard !missing.isEmpty else { return [] }
+
+            let seed = known.first ?? AXUIElementCreateApplication(pid)
+            guard let original = remoteToken(seed)?.takeRetainedValue(),
+                  let roundTrip = remoteElement(original)?.takeRetainedValue(),
+                  CFEqual(seed, roundTrip) else { return [] }
+            var token = original as Data
+            if token.count == 12 {
+                // Cocoa window tokens share the app's 8-byte process header followed by "ococ" + 8-byte element ID.
+                token = Data(token.prefix(8)) + Data([0x6f, 0x63, 0x6f, 0x63]) + Data(repeating: 0, count: 8)
+            }
+            guard token.count == 20 else { return [] }
+
+            let seedID = token.suffix(8).enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << ($1.offset * 8) }
+            let limit = min(max(seedID, 65_536) + 65_536, 1_048_576)
+            let now = ProcessInfo.processInfo.systemUptime
+
+            var state = lock.withLock { () -> State in
+                if let existing = states[pid], existing.targets == candidates {
+                    return existing
+                }
+                return State(targets: candidates, limit: limit)
+            }
+            guard now >= state.retryAfter else { return [] }
+            if state.nextElement >= state.limit {
+                state.nextElement = 0
+                state.limit = limit
+            }
+
+            let deadline = now + 0.06
+            let end = min(state.nextElement + 6_144, state.limit)
+            var found: [AXUIElement] = []
+            var remaining = missing
+
+            while state.nextElement < end, ProcessInfo.processInfo.systemUptime < deadline, !remaining.isEmpty {
+                var elementID = state.nextElement.littleEndian
+                state.nextElement += 1
+                withUnsafeBytes(of: &elementID) { token.replaceSubrange(12..<20, with: $0) }
+                guard let element = remoteElement(token as CFData)?.takeRetainedValue() else { continue }
+                AXUIElementSetMessagingTimeout(element, 0.02)
+                var owner: pid_t = 0
+                var role: CFTypeRef?
+                guard AXUIElementGetPid(element, &owner) == .success, owner == pid,
+                      AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
+                      role as? String == kAXWindowRole,
+                      let id = WindowServer.number(element), remaining.remove(id) != nil else { continue }
+                found.append(element)
+            }
+
+            if state.nextElement >= state.limit || remaining.isEmpty {
+                state.nextElement = state.limit
+                state.retryAfter = ProcessInfo.processInfo.systemUptime + 30
+            }
+            lock.withLock { states[pid] = state }
+            return found
         }
     }
 }

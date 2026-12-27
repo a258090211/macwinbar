@@ -31,7 +31,13 @@ while IFS= read -r path; do
 done < <(otool -l "$exe" | awk '/cmd LC_RPATH/ { getline; getline; sub(/^ *path /,""); sub(/ \(offset [0-9]+\)$/,""); print }')
 install_name_tool "${rpaths[@]}" "$exe"
 
-identity="${CODE_SIGN_IDENTITY:--}"
+if [[ -n "${CODE_SIGN_IDENTITY:-}" ]]; then
+    identity="$CODE_SIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"wm-dev"'; then
+    identity="wm-dev"
+else
+    identity="-"
+fi
 sign=(codesign --force --sign "$identity")
 if [[ "$identity" == "Developer ID Application:"* ]]; then
     sign+=(--options runtime --timestamp)

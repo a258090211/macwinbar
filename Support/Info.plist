@@ -10,8 +10,8 @@
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
     <key>CFBundleAllowMixedLocalizations</key><true/>
-    <key>CFBundleShortVersionString</key><string>0.12.3</string>
-    <key>CFBundleVersion</key><string>36</string>
+    <key>CFBundleShortVersionString</key><string>0.13.0</string>
+    <key>CFBundleVersion</key><string>37</string>
     <key>SUFeedURL</key><string>https://github.com/a258090211/macwinbar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>3+swVpFTs5nh1WADrLUIjFppJu55oJeBUzBHsqS9FfU=</string>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
@@ -25,5 +25,11 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocationWhenInUseUsageDescription</key><string>用于获取当前 Wi-Fi 名称及自动定位当地天气预报。</string>
+    <key>NSCalendarsUsageDescription</key><string>用于在底部日历浮窗中显示和创建系统日程与提醒。</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>用于在底部日历浮窗中显示和创建系统日程与提醒。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>用于在控制中心中查看并连接已配对的蓝牙设备。</string>
+    <key>NSAppleEventsUsageDescription</key><string>用于在底部任务栏「正在播放」中读取并控制当前音乐播放器。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>用于按媒体/应用单独调节音量（CoreAudio 进程音频混合）。</string>
 </dict>
 </plist>

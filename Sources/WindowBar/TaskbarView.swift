@@ -164,8 +164,9 @@ final class TaskbarView: NSView {
         button.hasGlassTitle = true
     }
 
-    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem = BarItem(id: .clock), layout: StripLayout,
-                drawerBadge: String? = nil, trashItem: BarItem? = nil, showDesktopItem: BarItem? = nil) {
+    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem? = nil, layout: StripLayout,
+                drawerBadge: String? = nil, trashItem: BarItem? = nil, showDesktopItem: BarItem? = nil,
+                nowPlayingItem: BarItem? = nil, monitorItem: BarItem? = nil, controlCenterItem: BarItem? = nil) {
         guard !isDragging else { return }
         if compact != layout.compact { compact = layout.compact; needsDisplay = true }
         var used = Set<BarItem.ID>()
@@ -200,7 +201,8 @@ final class TaskbarView: NSView {
                   x: end, width: layout.permissionWidth)
             end += layout.permissionWidth
         }
-        let hasTrailing = layout.drawerWidth > 0 || layout.trashWidth > 0 || layout.desktopWidth > 0
+        let hasTrailing = layout.drawerWidth > 0 || layout.trashWidth > 0 || layout.desktopWidth > 0 ||
+            layout.nowPlayingWidth > 0 || layout.monitorWidth > 0 || layout.controlCenterWidth > 0 || layout.clockWidth > 0
         if !tasks.isEmpty { lines = hasTrailing ? [end + 6, layout.trailingStart - 7] : [end + 6] }
         var start = layout.taskStart
         for (task, width) in zip(tasks, layout.widths) {
@@ -221,8 +223,66 @@ final class TaskbarView: NSView {
             place(trashItem, x: cursor, width: layout.trashWidth)
             cursor += layout.trashWidth + layout.gap
         }
+        if layout.nowPlayingWidth > 0, let nowPlayingItem {
+            place(nowPlayingItem, x: cursor, width: layout.nowPlayingWidth)
+            cursor += layout.nowPlayingWidth + layout.gap
+        }
+        if layout.monitorWidth > 0, let monitorItem {
+            place(monitorItem, x: cursor, width: layout.monitorWidth)
+            cursor += layout.monitorWidth + layout.gap
+        }
+        if layout.controlCenterWidth > 0, let controlCenterItem {
+            place(controlCenterItem, x: cursor, width: layout.controlCenterWidth)
+            cursor += layout.controlCenterWidth + layout.gap
+        }
+        if layout.clockWidth > 0, let clock {
+            place(clock, x: cursor, width: layout.clockWidth)
+            cursor += layout.clockWidth + layout.gap
+        }
         if layout.desktopWidth > 0, let showDesktopItem {
             place(showDesktopItem, x: cursor, width: layout.desktopWidth)
+        }
+        for (id, button) in buttons where !used.contains(id) {
+            titlePlates.removeValue(forKey: id)?.removeFromSuperview()
+            button.removeFromSuperview()
+            buttons[id] = nil
+        }
+        if lines != separators { separators = lines; needsDisplay = true }
+    }
+
+    func renderIsland(entries: [(item: BarItem, width: CGFloat)], compact: Bool, dividerBefore: Set<Int> = []) {
+        if self.compact != compact { self.compact = compact; needsDisplay = true }
+        let margin: CGFloat = compact ? 6 : 7
+        let gap: CGFloat = 2
+        let dividerSpace: CGFloat = 11
+        let btnHeight: CGFloat = compact ? 34 : 40
+        var used = Set<BarItem.ID>()
+        var lines: [CGFloat] = []
+        var cursor = margin
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 {
+                if dividerBefore.contains(idx) {
+                    lines.append(cursor + floor(dividerSpace / 2))
+                    cursor += dividerSpace
+                } else {
+                    cursor += gap
+                }
+            }
+            let item = entry.item
+            used.insert(item.buttonID)
+            let button: BarButton
+            if let existing = buttons[item.buttonID] {
+                button = existing
+                button.item = item
+            } else {
+                button = BarButton(item)
+                buttons[item.buttonID] = button
+                addSubview(button)
+            }
+            button.compact = compact
+            let frame = NSRect(x: cursor, y: (bounds.height - btnHeight) / 2, width: entry.width, height: btnHeight)
+            if frame != button.frame { button.frame = frame }
+            cursor += entry.width
         }
         for (id, button) in buttons where !used.contains(id) {
             titlePlates.removeValue(forKey: id)?.removeFromSuperview()

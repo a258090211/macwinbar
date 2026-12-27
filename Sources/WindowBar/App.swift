@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 
 @main
 @MainActor
@@ -25,6 +26,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hoverPreview = !UserDefaults.standard.bool(forKey: "disableHoverPreview")
     private var showTrash = !UserDefaults.standard.bool(forKey: "hideTrash")
     private var showDesktopButton = !UserDefaults.standard.bool(forKey: "hideShowDesktop")
+    private var showClockCalendar = !UserDefaults.standard.bool(forKey: "hideClockCalendar")
+    private var showWeather = !UserDefaults.standard.bool(forKey: "hideWeather")
+    private var showControlCenter = !UserDefaults.standard.bool(forKey: "hideControlCenter")
+    private var showSystemMonitor = !UserDefaults.standard.bool(forKey: "hideSystemMonitor")
+    private var showNowPlaying = !UserDefaults.standard.bool(forKey: "hideNowPlaying")
+    private var showInputSource = !UserDefaults.standard.bool(forKey: "hideInputSource")
+    private var showVPN = !UserDefaults.standard.bool(forKey: "hideVPN")
+    private var showAgentQuota = !UserDefaults.standard.bool(forKey: "hideAgentQuota")
+    private lazy var calendarTray: CalendarTrayController = {
+        let c = CalendarTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        c.onSummaryChanged = { [weak self] in self?.scheduleRender() }
+        return c
+    }()
+    private lazy var weatherTray: WeatherTrayController = {
+        let c = WeatherTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        c.onSummaryChanged = { [weak self] in self?.scheduleRender() }
+        return c
+    }()
+    private lazy var controlCenterTray: ControlCenterTrayController = {
+        let c = ControlCenterTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private lazy var systemMonitorTray: SystemMonitorTrayController = {
+        let c = SystemMonitorTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private lazy var agentQuotaTray: AgentQuotaTrayController = {
+        let c = AgentQuotaTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private lazy var nowPlayingTray: NowPlayingTrayController = {
+        let c = NowPlayingTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private var trayCancellables = Set<AnyCancellable>()
     private var switcherHotKeyEnabled = !UserDefaults.standard.bool(forKey: "disableSwitcherHotKey")
     private var switcherCombo = HotKeyCombo.load()
     private var exposeRightClickClose = !UserDefaults.standard.bool(forKey: "disableExposeRightClickClose")
@@ -141,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         aiActivity.start(monitorAIActivity)
         trash.onChange = { [weak self] in self?.scheduleRender() }
         if showTrash { trash.start() }
+        setupSystemTrayObservers()
         switcher.reloadEntries = { [weak self] in
             guard let self else { return [] }
             return self.switcherEntries(forDisplay: self.switcherDisplayIndex)
@@ -322,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        AppVolumeController.shared.shutdownAllTaps()
         cancelPresentations()
         split.stop()
         refreshTimer?.invalidate()
@@ -671,8 +715,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 help: desktopActive ? "再次点击恢复已收起的窗口" : "一键显示桌面（收起当前屏幕窗口）",
                 active: desktopActive
             ) : nil
-            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, compact: compact,
-                         trash: trashItem, showDesktop: desktopItem)
+            let (nowPlayingItem, nowPlayingW) = makeNowPlayingBarItem()
+            let (monitorItem, monitorW) = makeSystemMonitorBarItem()
+            let (agentQuotaItem, agentQuotaW) = makeAgentQuotaBarItem()
+            let vpnItem = makeVPNBarItem()
+            let inputSourceItem = makeInputSourceBarItem()
+            let controlCenterItem = makeControlCenterBarItem()
+            let (weatherItem, weatherW) = makeWeatherBarItem()
+            let (clockItem, clockW) = makeClockBarItem()
+            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clockItem, compact: compact,
+                         trash: trashItem, showDesktop: desktopItem,
+                         nowPlaying: nowPlayingItem, nowPlayingWidth: nowPlayingW,
+                         monitor: monitorItem, monitorWidth: monitorW,
+                         agentQuota: agentQuotaItem, agentQuotaWidth: agentQuotaW,
+                         vpn: vpnItem,
+                         inputSource: inputSourceItem,
+                         controlCenter: controlCenterItem,
+                         weather: weatherItem, weatherWidth: weatherW,
+                         clockWidth: clockW)
         }
         refreshMembers()
         if switcher.isVisible { switcher.refreshEntries(switcherEntries(forDisplay: switcherDisplayIndex)) }
@@ -718,8 +778,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .permission:
             requestPermission()
         case .clock:
-            if let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
-                launcher.open(calendar)
+            if right {
+                calendarTray.contextMenu(for: panel, anchor: button).above(button)
+            } else {
+                calendarTray.toggle(above: panel, anchor: button)
+            }
+        case .weather:
+            if right {
+                weatherTray.refreshNow()
+            } else {
+                weatherTray.toggle(above: panel, anchor: button)
+            }
+        case .controlCenter:
+            controlCenterTray.toggle(above: panel, anchor: button, tab: right ? .connectivity : .controlCenter)
+        case .vpn:
+            if right {
+                let p = ProxyVPNController.shared
+                if p.apiConnected {
+                    p.setMode(p.mode == .direct ? .rule : .direct)
+                } else {
+                    p.toggleSystemProxy()
+                }
+            } else {
+                controlCenterTray.toggle(above: panel, anchor: button, tab: .connectivity)
+            }
+        case .inputSource:
+            if right {
+                InputSourceController.shared.cycleNext()
+            } else {
+                InputSourceController.shared.buildMenu().above(button)
+            }
+        case .systemMonitor:
+            systemMonitorTray.toggle(above: panel, anchor: button)
+        case .agentQuota:
+            if right {
+                AgentQuotaStore.shared.refreshNow()
+            } else {
+                agentQuotaTray.toggle(above: panel, anchor: button)
+            }
+        case .nowPlaying:
+            if right {
+                NowPlayingEngine.shared.togglePlayPause()
+            } else {
+                nowPlayingTray.toggle(above: panel, anchor: button)
             }
         case .settings:
             let menu = NSMenu()
@@ -882,6 +983,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             compact: compact, titles: titleMode, badges: mirrorBadges,
             aiActivity: monitorAIActivity, aiHookCopied: aiHookCopied,
             hoverPreview: hoverPreview, showTrash: showTrash, showDesktop: showDesktopButton,
+            showClockCalendar: showClockCalendar, showWeather: showWeather,
+            showControlCenter: showControlCenter,
+            showSystemMonitor: showSystemMonitor, showNowPlaying: showNowPlaying,
+            showInputSource: showInputSource, showVPN: showVPN, showAgentQuota: showAgentQuota,
             glass: !UserDefaults.standard.bool(forKey: "standardGlass"), supportsGlass: Glass.supportsDock,
             autoHide: autoHide, avoid: avoidMaximized, topSplit: topSplit,
             switcherHotKey: switcherHotKeyEnabled, switcherCombo: switcherCombo,
@@ -947,6 +1052,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .showDesktop(let value):
             showDesktopButton = value
             prefs.set(!value, forKey: "hideShowDesktop")
+            scheduleRender()
+        case .showClockCalendar(let value):
+            showClockCalendar = value
+            prefs.set(!value, forKey: "hideClockCalendar")
+            if !value { calendarTray.closePopover() }
+            scheduleRender()
+        case .showWeather(let value):
+            showWeather = value
+            prefs.set(!value, forKey: "hideWeather")
+            if !value { weatherTray.closePopover() }
+            scheduleRender()
+        case .showControlCenter(let value):
+            showControlCenter = value
+            prefs.set(!value, forKey: "hideControlCenter")
+            if !value { controlCenterTray.closePopover() }
+            scheduleRender()
+        case .showSystemMonitor(let value):
+            showSystemMonitor = value
+            prefs.set(!value, forKey: "hideSystemMonitor")
+            if !value { systemMonitorTray.closePopover() }
+            scheduleRender()
+        case .showNowPlaying(let value):
+            showNowPlaying = value
+            prefs.set(!value, forKey: "hideNowPlaying")
+            if !value { nowPlayingTray.closePopover() }
+            scheduleRender()
+        case .showInputSource(let value):
+            showInputSource = value
+            prefs.set(!value, forKey: "hideInputSource")
+            scheduleRender()
+        case .showVPN(let value):
+            showVPN = value
+            prefs.set(!value, forKey: "hideVPN")
+            scheduleRender()
+        case .showAgentQuota(let value):
+            showAgentQuota = value
+            prefs.set(!value, forKey: "hideAgentQuota")
+            if !value { agentQuotaTray.closePopover() }
             scheduleRender()
         case .glass(let value):
             prefs.set(!value, forKey: "standardGlass")
@@ -1091,6 +1234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         if Launcher.isApplication(url) {
             menu.command("打开" + launcher.name(url), symbol: "arrow.up.forward.app") { [weak self] in self?.launcher.open(url) }
+            menu.command("打开应用设置…", symbol: "gearshape") { [weak self] in self?.openApplicationSettings(for: url) }
         } else {
             menu.command("在访达中打开「" + launcher.name(url) + "」", symbol: "folder") { [weak self] in self?.launcher.open(url) }
             menu.command("浏览文件夹", symbol: "list.bullet") { [weak self] in self?.browse(url) }
@@ -1104,6 +1248,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         return menu
+    }
+
+    private func openApplicationSettings(for url: URL) {
+        if let app = runningApplications(for: url).first {
+            openApplicationSettings(app: app)
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [weak self] launched, _ in
+            guard let launched else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+                MainActor.assumeIsolated {
+                    self?.triggerSettingsMenu(forPID: launched.processIdentifier)
+                }
+            }
+        }
+    }
+
+    private func openApplicationSettings(app: NSRunningApplication) {
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            showSettings()
+            return
+        }
+        app.unhide()
+        app.activate(options: [.activateAllWindows])
+        let pid = app.processIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.triggerSettingsMenu(forPID: pid)
+            }
+        }
+    }
+
+    private func triggerSettingsMenu(forPID pid: pid_t) {
+        if Self.pressSettingsMenuItem(pid: pid) { return }
+        // Fallback: send standard macOS Cmd+, shortcut directly to the target app
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: src, virtualKey: 43, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 43, keyDown: false) else { return }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        up.postToPid(pid)
+    }
+
+    private static func pressSettingsMenuItem(pid: pid_t) -> Bool {
+        let appEl = AXUIElementCreateApplication(pid)
+        var barRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &barRef) == .success,
+              let bar = barRef else { return false }
+        let barEl = bar as! AXUIElement
+        var topRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(barEl, kAXChildrenAttribute as CFString, &topRef) == .success,
+              let topItems = topRef as? [AXUIElement], topItems.count > 1 else { return false }
+
+        // Check the application menu (index 1) first, then fallback to other menus if needed
+        let orderedMenus = [topItems[1]] + Array(topItems.dropFirst(2))
+        var titleFallbackMatch: AXUIElement? = nil
+
+        for topItem in orderedMenus {
+            var subRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(topItem, kAXChildrenAttribute as CFString, &subRef) == .success,
+                  let menus = subRef as? [AXUIElement], let menu = menus.first else { continue }
+            var itemsRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &itemsRef) == .success,
+                  let entries = itemsRef as? [AXUIElement] else { continue }
+
+            for entry in entries {
+                var cmdRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(entry, kAXMenuItemCmdCharAttribute as CFString, &cmdRef) == .success,
+                   let ch = cmdRef as? String, ch == "," {
+                    var modRef: CFTypeRef?
+                    let mods = (AXUIElementCopyAttributeValue(entry, kAXMenuItemCmdModifiersAttribute as CFString, &modRef) == .success)
+                        ? (modRef as? Int ?? 0) : 0
+                    // 0 == Cmd only in AXMenuItemModifiers
+                    if mods == 0 {
+                        if AXUIElementPerformAction(entry, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+                if titleFallbackMatch == nil {
+                    var titleRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(entry, kAXTitleAttribute as CFString, &titleRef) == .success,
+                       let rawTitle = titleRef as? String {
+                        let clean = rawTitle.replacingOccurrences(of: "…", with: "")
+                            .replacingOccurrences(of: "...", with: "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let lower = clean.lowercased()
+                        if clean == "设置" || clean == "偏好设置" || lower == "settings" || lower == "preferences" {
+                            titleFallbackMatch = entry
+                        }
+                    }
+                }
+            }
+        }
+
+        if let fallback = titleFallbackMatch {
+            return AXUIElementPerformAction(fallback, kAXPressAction as CFString) == .success
+        }
+        return false
     }
 
     private func addPinOption(_ url: URL, to menu: NSMenu) {
@@ -1141,6 +1387,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if actions.canRestore(window) { add("恢复原位置和大小", "arrow.uturn.backward", .restore) }
         }
         menu.addItem(.separator())
+        if let app {
+            menu.command("打开应用设置…", symbol: "gearshape") { [weak self] in self?.openApplicationSettings(app: app) }
+        }
         if let url = app?.bundleURL { addPinOption(url, to: menu) }
         add("关闭窗口", "xmark", .close)
         if let app, canQuit(app) {
@@ -1263,6 +1512,12 @@ private extension AppDelegate {
     func dismissAllPopovers() {
         _launchpad?.dismiss()
         _drawer?.dismiss()
+        calendarTray.closePopover()
+        weatherTray.closePopover()
+        controlCenterTray.closePopover()
+        systemMonitorTray.closePopover()
+        agentQuotaTray.closePopover()
+        nowPlayingTray.closePopover()
         switcher.dismiss()
         cancelPresentations()
     }
@@ -1757,5 +2012,251 @@ private extension AppDelegate {
             menu.command(title, symbol: "power") { [weak self] in self?.quitApplications(quittable) }
         }
         return menu
+    }
+}
+
+
+// MARK: - Bottom Taskbar System Tray (Control Center, System Monitor, Calendar & Weather, Now Playing)
+private extension AppDelegate {
+    func setupSystemTrayObservers() {
+        _ = calendarTray
+        _ = weatherTray
+        _ = controlCenterTray
+        _ = systemMonitorTray
+        _ = agentQuotaTray
+        _ = nowPlayingTray
+
+        SystemMonitorStore.shared.$snapshot
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showSystemMonitor else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        SystemMonitorStore.shared.$config
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showSystemMonitor else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        NowPlayingEngine.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showNowPlaying else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        NowPlayingEngine.shared.$currentLyricLine
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showNowPlaying else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        NowPlayingEngine.shared.$showLyricsInBar
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showNowPlaying else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        WiFiController.shared.$isPoweredOn
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showControlCenter else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        InputSourceController.shared.$current
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showInputSource else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        ProxyVPNController.shared.$mode
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showVPN else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        ProxyVPNController.shared.$tunEnabled
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showVPN else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        ProxyVPNController.shared.$apiConnected
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showVPN else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
+        AgentQuotaStore.shared.$cards
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showAgentQuota else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+    }
+
+    func makeNowPlayingBarItem() -> (BarItem?, CGFloat) {
+        guard showNowPlaying else { return (nil, 0) }
+        let engine = NowPlayingEngine.shared
+        let st = engine.state
+        let lyric = (engine.showLyricsInBar && st.isPlaying) ? engine.currentLyricLine : ""
+        let label = !lyric.isEmpty ? lyric : st.compactBarLabel
+        let item = BarItem(
+            id: .nowPlaying,
+            title: label.isEmpty ? "正在播放" : label,
+            help: st.tooltip + (lyric.isEmpty ? "" : "\n♪ \(lyric)") + "\n左键打开播放控制 · 右键播放/暂停",
+            active: st.isPlaying,
+            traySymbol: st.isPlaying ? "waveform" : "music.note"
+        )
+        if !st.isActive || compact {
+            return (item, compact ? 30 : 34)
+        }
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let textW = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+        let maxW: CGFloat = !lyric.isEmpty ? 186 : 132
+        let width = min(maxW, max(68, textW + 32))
+        return (item, width)
+    }
+
+    func makeSystemMonitorBarItem() -> (BarItem?, CGFloat) {
+        guard showSystemMonitor else { return (nil, 0) }
+        let store = SystemMonitorStore.shared
+        let snap = store.snapshot
+        let config = store.config
+        let cells = SystemMonitorTrayFormatter.cells(
+            snapshot: snap,
+            config: config,
+            isLowPower: store.isLowPowerMode
+        )
+        let memText = String(format: "%.1f/%.0fG", snap.memoryUsedGB, snap.memoryTotalGB)
+        let help = "系统监控 · CPU \(snap.cpuPercent)% · 内存 \(memText)" +
+            (snap.temperatureCelsius.map { " · 温度 \(Int($0.rounded()))°C" } ?? "") +
+            "\n点击打开独立监控浮窗（可在浮窗内自定义显示项与双行/单行）"
+        let item = BarItem(
+            id: .systemMonitor,
+            title: "CPU \(snap.cpuPercent)%",
+            help: help,
+            active: systemMonitorTray.isShown,
+            trayMetricCells: cells,
+            trayStackedMetrics: config.stackedMenuBar,
+            trayGraphicalMetrics: config.graphicalBar
+        )
+        let width = SystemMonitorTrayFormatter.preferredWidth(
+            cells: cells,
+            stacked: config.stackedMenuBar,
+            compact: compact,
+            graphical: config.graphicalBar
+        )
+        return (item, width)
+    }
+
+    func makeAgentQuotaBarItem() -> (BarItem?, CGFloat) {
+        guard showAgentQuota else { return (nil, 0) }
+        let store = AgentQuotaStore.shared
+        let cells = AgentQuotaTrayFormatter.cells(from: store.cards)
+        let item = BarItem(
+            id: .agentQuota,
+            title: "Agent 余量",
+            help: store.tooltipSummary + "\n左键打开余量监控 · 右键刷新",
+            active: agentQuotaTray.isShown,
+            trayAgentQuotaCells: cells
+        )
+        let width = AgentQuotaTrayFormatter.preferredWidth(cells: cells, compact: compact)
+        return (item, width)
+    }
+
+    func makeVPNBarItem() -> BarItem? {
+        guard showVPN else { return nil }
+        let p = ProxyVPNController.shared
+        let title = p.detectedClientName ?? "代理 / VPN"
+        return BarItem(
+            id: .vpn,
+            title: title,
+            help: "\(title) · \(p.quickSummary)\n左键打开节点与模式管理 · 右键切换规则/直连",
+            active: p.isProxyActive
+        )
+    }
+
+    func makeInputSourceBarItem() -> BarItem? {
+        guard showInputSource else { return nil }
+        let cur = InputSourceController.shared.current
+        let badge = cur?.shortBadge ?? "A"
+        let name = cur?.name ?? "输入法"
+        return BarItem(
+            id: .inputSource,
+            title: badge,
+            help: "当前输入法：\(name)\n左键选择输入法 · 右键切换到下一个"
+        )
+    }
+
+    func makeControlCenterBarItem() -> BarItem? {
+        guard showControlCenter else { return nil }
+        let wifi = WiFiController.shared
+        let bt = BluetoothController.shared
+        let audio = AudioController.shared
+        let wifiDesc = wifi.isPoweredOn ? (wifi.currentSSID ?? "Wi-Fi 已开") : "Wi-Fi 已关"
+        let btDesc = bt.isPoweredOn ? "蓝牙已开(\(bt.connectedCount))" : "蓝牙已关"
+        let volDesc = audio.isMuted ? "静音" : "音量 \(Int((audio.volume * 100).rounded()))%"
+        return BarItem(
+            id: .controlCenter,
+            title: "控制中心",
+            help: "控制中心 · \(wifiDesc) · \(btDesc) · \(volDesc)\n左键打开控制中心 · 右键直达 Wi-Fi/蓝牙",
+            active: controlCenterTray.isShown,
+            traySymbol: "switch.2"
+        )
+    }
+
+    func makeWeatherBarItem() -> (BarItem?, CGFloat) {
+        guard showWeather else { return (nil, 0) }
+        let snap = weatherTray.currentSnapshot()
+        let item = BarItem(
+            id: .weather,
+            title: snap.tempText,
+            help: snap.tooltip,
+            active: weatherTray.isShown,
+            traySymbol: snap.symbolName
+        )
+        if compact { return (item, 30) }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        let tw = ceil((snap.tempText as NSString).size(withAttributes: [.font: font]).width)
+        return (item, max(48, 28 + tw))
+    }
+
+    func makeClockBarItem() -> (BarItem?, CGFloat) {
+        guard showClockCalendar else { return (nil, 0) }
+        let snap = calendarTray.currentSnapshot()
+        var sub = snap.dateText
+        if let tag = snap.holidayTag {
+            sub += " \(tag)"
+        }
+        let item = BarItem(
+            id: .clock,
+            title: snap.timeText,
+            help: "\(snap.dateText) \(snap.timeText)\n点击打开独立节假日月历 · 右键更多操作",
+            active: calendarTray.isShown,
+            traySubtitle: compact ? nil : sub,
+            trayAccentPositive: snap.holidayTag == nil || snap.isHolidayOff
+        )
+        return (item, compact ? 48 : 74)
     }
 }

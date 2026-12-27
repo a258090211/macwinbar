@@ -409,6 +409,10 @@ final class WindowActions {
 
     private func focus(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication,
                        waking: Bool = false, fullScreen: Bool = false, windowNumber: CGWindowID? = nil) -> Bool {
+        // If the target window lives on another Space, switch to that Space explicitly and
+        // wait briefly for the transition to settle before raising and focusing.
+        let targetID = windowNumber ?? WindowServer.number(window)
+        WindowServer.ensureCurrentSpace(for: targetID)
         // Let the application choose its document before the foreground switch.
         // A SkyLight-only switch can leave AppKit's key window on the previous document.
         let crossing = !app.isActive
@@ -421,7 +425,6 @@ final class WindowActions {
                     _ = set(owner, kAXFrontmostAttribute, kCFBooleanTrue)
                 }
             }
-            let targetID = windowNumber ?? WindowServer.number(window)
             let brought = targetID.map { WindowServer.bringForward(windowID: $0, pid: app.processIdentifier, app: app) } ?? false
             if AX.child(owner, kAXFocusedWindowAttribute) != window {
                 _ = set(window, kAXMainAttribute, kCFBooleanTrue)

@@ -3,6 +3,7 @@ import AppKit
 struct BarItem: Equatable {
     enum ID: Hashable {
         case launcher, permission, pin(URL), task(UUID), app(pid_t), overflow, drawer, trash, showDesktop, settings, clock
+        case nowPlaying, systemMonitor, controlCenter, inputSource, weather, vpn, agentQuota
 
         var draggable: Bool {
             switch self { case .pin, .task: return true; default: return false }
@@ -24,6 +25,14 @@ struct BarItem: Equatable {
     var badgeAttention = false
     var aiActivity: AIActivityInfo? = nil
     var applications: [URL] = []
+    var traySubtitle: String? = nil
+    var traySymbol: String? = nil
+    var trayAccentText: String? = nil
+    var trayAccentPositive: Bool = true
+    var trayMetricCells: [TrayMetricCell] = []
+    var trayStackedMetrics: Bool = true
+    var trayGraphicalMetrics: Bool = true
+    var trayAgentQuotaCells: [TrayAgentQuotaCell] = []
     private(set) var anchor: URL?
 
     // Keep the same physical button when a launch shortcut acquires a live
@@ -115,7 +124,12 @@ struct BarItem: Equatable {
     }
 
     var isFolder: Bool { members.count > 1 }
+    var isPinnedDirectory: Bool {
+        if case .pin(let url) = id { return !Launcher.isApplication(url) }
+        return false
+    }
     var iconOnly: Bool {
+        if isPinnedDirectory { return false }
         switch caption {
         case .icon, .initial: return true
         default: return isFolder
@@ -138,6 +152,11 @@ struct BarItem: Equatable {
     static let captionInset: CGFloat = 14
     var preferredWidth: CGFloat {
         if isFolder { return 48 }
+        if isPinnedDirectory {
+            let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            let tw = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+            return min(118, max(58, 30 + tw))
+        }
         if iconOnly { return 40 }
         let base = Self.captionStart + Self.captionInset
         if case .label(_, fixed: true) = caption { return base + 140 }
@@ -653,13 +672,369 @@ final class BarButton: NSButton {
             case .settings:
                 symbol("ellipsis", bounds, .labelColor.withAlphaComponent(0.74), compact ? 15 : 17)
             case .pin:
-                drawAppIcon(in: bounds)
+                if item.isPinnedDirectory {
+                    drawPinnedDirectoryCapsule()
+                } else {
+                    drawAppIcon(in: bounds)
+                }
             case .overflow:
                 text(item.title, bounds, .systemFont(ofSize: 13, weight: .medium), .labelColor, centered: true)
             case .clock:
-                text(item.title, bounds, .monospacedDigitSystemFont(ofSize: 12, weight: .medium), .labelColor, centered: true)
+                drawClockCapsule()
+            case .nowPlaying:
+                drawNowPlayingCapsule()
+            case .systemMonitor:
+                drawSystemMonitorCapsule()
+            case .controlCenter:
+                drawControlCenterCapsule()
+            case .inputSource:
+                drawInputSourceCapsule()
+            case .weather:
+                drawWeatherCapsule()
+            case .vpn:
+                drawVPNCapsule()
+            case .agentQuota:
+                drawAgentQuotaCapsule()
             default: break
             }
         }
+    }
+
+    private func drawPinnedDirectoryCapsule() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let folderTint = NSColor(srgbRed: 0.25, green: 0.68, blue: 0.98, alpha: 1)
+
+        if compact || bounds.width < 52 {
+            let pill = bounds.insetBy(dx: 2, dy: 2)
+            let bgAlpha: CGFloat = hovering ? (dark ? 0.20 : 0.14) : (dark ? 0.12 : 0.08)
+            fill(pill, 7, (dark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha))
+            let iconRect = NSRect(x: bounds.minX, y: isFlipped ? 4 : bounds.height - 19, width: bounds.width, height: 15)
+            symbol("folder.fill", iconRect, folderTint, 12.5)
+            let nameRect = NSRect(x: 2, y: isFlipped ? 19 : 3, width: max(1, bounds.width - 4), height: 12)
+            text(item.title, nameRect, .systemFont(ofSize: 8.5, weight: .semibold), .labelColor, centered: true)
+            return
+        }
+
+        let pill = NSRect(x: 2, y: floor((bounds.height - 30) / 2), width: bounds.width - 4, height: 30)
+        let bgAlpha: CGFloat = isHighlighted ? (dark ? 0.26 : 0.18) : (hovering ? (dark ? 0.20 : 0.14) : (dark ? 0.13 : 0.085))
+        fill(pill, 9, (dark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha))
+        let strokeColor = (dark ? NSColor.white : NSColor.black).withAlphaComponent(hovering ? 0.24 : 0.13)
+        strokeColor.setStroke()
+        let border = NSBezierPath(roundedRect: pill.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5)
+        border.lineWidth = 0.75
+        border.stroke()
+
+        let iconRect = NSRect(x: pill.minX + 6, y: pill.minY, width: 17, height: pill.height)
+        symbol("folder.fill", iconRect, folderTint, 13.5)
+
+        let titleRect = NSRect(x: pill.minX + 25, y: pill.minY, width: max(1, pill.width - 31), height: pill.height)
+        text(item.title, titleRect, .systemFont(ofSize: 11.5, weight: .medium), .labelColor)
+    }
+
+    private func drawClockCapsule() {
+        let textRect = bounds.insetBy(dx: 5, dy: 0)
+        if let sub = item.traySubtitle, !sub.isEmpty, !compact {
+            let timeFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            let subFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+            let topH: CGFloat = 14
+            let botH: CGFloat = 13
+            let lineGap: CGFloat = 1
+            let totalH = topH + lineGap + botH
+            let topY: CGFloat = isFlipped ? floor((bounds.height - totalH) / 2) : floor((bounds.height - totalH) / 2) + botH + lineGap
+            let botY: CGFloat = isFlipped ? topY + topH + lineGap : floor((bounds.height - totalH) / 2)
+            text(item.title, NSRect(x: textRect.minX, y: topY, width: textRect.width, height: topH),
+                 timeFont, .labelColor, centered: true)
+            let subColor: NSColor = item.trayAccentPositive ? .secondaryLabelColor : .systemOrange
+            text(sub, NSRect(x: textRect.minX, y: botY, width: textRect.width, height: botH),
+                 subFont, subColor, centered: true)
+        } else {
+            text(item.title, textRect, .monospacedDigitSystemFont(ofSize: 12, weight: .medium), .labelColor, centered: true)
+        }
+    }
+
+    private func drawWeatherCapsule() {
+        let sym = item.traySymbol ?? "cloud.sun"
+        if compact || bounds.width <= 34 {
+            symbol(sym, bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.9), 13.5)
+            return
+        }
+        let iconRect = NSRect(x: 5, y: 0, width: 17, height: bounds.height)
+        symbol(sym, iconRect, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.9), 13)
+        let tempRect = NSRect(x: 23, y: 0, width: max(1, bounds.width - 27), height: bounds.height)
+        text(item.title, tempRect, .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .labelColor)
+    }
+
+    private func drawNowPlayingCapsule() {
+        let iconName = item.traySymbol ?? (item.active ? "waveform" : "music.note")
+        let iconColor: NSColor = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.80)
+        if bounds.width <= 44 {
+            symbol(iconName, bounds, iconColor, compact ? 13.5 : 15)
+            return
+        }
+        let iconRect = NSRect(x: 6, y: 0, width: 16, height: bounds.height)
+        symbol(iconName, iconRect, iconColor, compact ? 12 : 13.5)
+        let titleRect = NSRect(x: 24, y: 0, width: max(1, bounds.width - 30), height: bounds.height)
+        text(item.title, titleRect, .systemFont(ofSize: compact ? 10.5 : 11.5, weight: .medium), .labelColor)
+    }
+
+    private func drawSystemMonitorCapsule() {
+        let cells = item.trayMetricCells
+        guard !cells.isEmpty else {
+            let tint: NSColor = item.trayAccentPositive ? .labelColor : .systemOrange
+            text(item.title, bounds.insetBy(dx: 4, dy: 0), .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold), tint, centered: true)
+            return
+        }
+        let useStacked = item.trayStackedMetrics && !compact
+        let useGraphical = item.trayGraphicalMetrics && !compact
+        let cellGap: CGFloat = useStacked ? 8 : 9
+        let valFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        let lblFont = NSFont.systemFont(ofSize: useStacked ? 8.0 : 9.5, weight: .medium)
+
+        func alertTint(for alert: TrayMetricCell.AlertLevel, defaultColor: NSColor) -> NSColor {
+            switch alert {
+            case .normal: return defaultColor
+            case .warning, .manual: return .systemOrange
+            case .critical: return .systemRed
+            }
+        }
+
+        let cellLayouts: [(cell: TrayMetricCell, gw: CGFloat, tw: CGFloat)] = cells.map { cell in
+            let gw = useGraphical ? SystemMonitorTrayFormatter.graphicWidth(for: cell.graphic) : 0
+            let tw: CGFloat
+            if useGraphical, case .battery = cell.graphic {
+                tw = ceil((cell.value as NSString).size(withAttributes: [.font: valFont]).width)
+            } else if useStacked {
+                let lw = ceil((cell.label as NSString).size(withAttributes: [.font: lblFont]).width)
+                let vw = ceil((cell.value as NSString).size(withAttributes: [.font: valFont]).width)
+                tw = max(24, max(lw, vw))
+            } else {
+                let combined = "\(cell.label) \(cell.value)" as NSString
+                tw = ceil(combined.size(withAttributes: [.font: valFont]).width)
+            }
+            return (cell, gw, tw)
+        }
+        let totalWidth = cellLayouts.reduce(0) { $0 + $1.gw + ($1.gw > 0 ? 4 : 0) + $1.tw }
+            + CGFloat(max(0, cellLayouts.count - 1)) * cellGap
+        var x = max(5, floor((bounds.width - totalWidth) / 2))
+
+        for entry in cellLayouts {
+            let cell = entry.cell
+            let w = entry.gw + (entry.gw > 0 ? 4 : 0) + entry.tw
+            if x + w > bounds.width - 2 { break }
+
+            if entry.gw > 0 {
+                let gRect = NSRect(x: x, y: floor(bounds.midY - 8), width: entry.gw, height: 16)
+                switch cell.graphic {
+                case .sparkline(let history):
+                    let tint = alertTint(for: cell.alert, defaultColor: .systemGreen)
+                    drawMiniSparkline(history, in: gRect, tint: tint)
+                case .ring(let progress):
+                    let baseTint: NSColor = cell.label == "CPU" ? .systemGreen : (cell.label == "MEM" ? .systemTeal : (cell.label == "GPU" ? .systemPurple : .systemBlue))
+                    let tint = alertTint(for: cell.alert, defaultColor: baseTint)
+                    drawMiniRing(progress: progress, in: gRect, tint: tint)
+                case .verticalBar(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: .systemMint)
+                    drawMiniVerticalBar(progress: progress, in: gRect, tint: tint)
+                case .battery(let pct, let charging, let external, let lowPower):
+                    drawMiniBattery(percent: pct, charging: charging, external: external, lowPower: lowPower, in: gRect)
+                case .none:
+                    break
+                }
+            }
+
+            let tx = x + entry.gw + (entry.gw > 0 ? 4 : 0)
+            let valColor = alertTint(for: cell.alert, defaultColor: .labelColor)
+            if useGraphical, case .battery = cell.graphic {
+                text(cell.value, NSRect(x: tx, y: 0, width: entry.tw, height: bounds.height),
+                     valFont, valColor, centered: false)
+            } else if useStacked {
+                let topH: CGFloat = 11
+                let botH: CGFloat = 14
+                let lineGap: CGFloat = 1
+                let totalH = topH + lineGap + botH
+                let topY: CGFloat = isFlipped ? floor((bounds.height - totalH) / 2) : floor((bounds.height - totalH) / 2) + botH + lineGap
+                let botY: CGFloat = isFlipped ? topY + topH + lineGap : floor((bounds.height - totalH) / 2)
+                text(cell.label, NSRect(x: tx, y: topY, width: entry.tw, height: topH),
+                     lblFont, .secondaryLabelColor.withAlphaComponent(0.85), centered: true)
+                text(cell.value, NSRect(x: tx, y: botY, width: entry.tw, height: botH),
+                     valFont, valColor, centered: true)
+            } else {
+                let combined = "\(cell.label) \(cell.value)"
+                text(combined, NSRect(x: tx, y: 0, width: entry.tw, height: bounds.height),
+                     valFont, valColor, centered: false)
+            }
+            x += w + cellGap
+        }
+    }
+
+    private func drawMiniSparkline(_ values: [Double], in rect: NSRect, tint: NSColor) {
+        fill(rect, 3.5, NSColor.labelColor.withAlphaComponent(0.08))
+        let padded = Array(repeating: 0.05, count: max(0, 10 - values.count)) + values.suffix(10)
+        let inset = rect.insetBy(dx: 2, dy: 2)
+        guard padded.count >= 2, inset.width > 1, inset.height > 1 else { return }
+        let step = inset.width / CGFloat(padded.count - 1)
+        let pts: [NSPoint] = padded.enumerated().map { idx, v in
+            let clamped = max(0.06, min(1.0, v))
+            let px = inset.minX + CGFloat(idx) * step
+            let py = isFlipped
+                ? inset.maxY - CGFloat(clamped) * inset.height
+                : inset.minY + CGFloat(clamped) * inset.height
+            return NSPoint(x: px, y: py)
+        }
+        let area = NSBezierPath()
+        let baseY = isFlipped ? inset.maxY : inset.minY
+        area.move(to: NSPoint(x: pts.first!.x, y: baseY))
+        for pt in pts { area.line(to: pt) }
+        area.line(to: NSPoint(x: pts.last!.x, y: baseY))
+        area.close()
+        tint.withAlphaComponent(0.28).setFill()
+        area.fill()
+
+        let stroke = NSBezierPath()
+        stroke.move(to: pts[0])
+        for pt in pts.dropFirst() { stroke.line(to: pt) }
+        stroke.lineWidth = 1.25
+        stroke.lineCapStyle = .round
+        stroke.lineJoinStyle = .round
+        tint.setStroke()
+        stroke.stroke()
+    }
+
+    private func drawMiniRing(progress: Double, in rect: NSRect, tint: NSColor) {
+        let side = min(rect.width, rect.height) - 2
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius = side / 2
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = 2.1
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+        track.stroke()
+
+        let clamped = max(0.04, min(1.0, progress))
+        let startAngle: CGFloat = isFlipped ? -90 : 90
+        let endAngle: CGFloat = isFlipped ? startAngle + CGFloat(clamped) * 360 : startAngle - CGFloat(clamped) * 360
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: !isFlipped)
+        arc.lineWidth = 2.1
+        arc.lineCapStyle = .round
+        tint.setStroke()
+        arc.stroke()
+    }
+
+    private func drawMiniVerticalBar(progress: Double, in rect: NSRect, tint: NSColor) {
+        let barRect = NSRect(x: floor(rect.midX - 2.5), y: rect.minY + 1, width: 5, height: rect.height - 2)
+        fill(barRect, 2.5, NSColor.labelColor.withAlphaComponent(0.16))
+        let clamped = max(0.12, min(1.0, progress))
+        let h = max(3, barRect.height * CGFloat(clamped))
+        let fillY = isFlipped ? barRect.maxY - h : barRect.minY
+        fill(NSRect(x: barRect.minX, y: fillY, width: barRect.width, height: h), 2.5, tint)
+    }
+
+    private func drawMiniBattery(percent: Int, charging: Bool, external: Bool, lowPower: Bool, in rect: NSRect) {
+        let bodyRect = NSRect(x: floor(rect.minX), y: floor(rect.midY - 5.5), width: 20, height: 11)
+        let strokeColor = NSColor.labelColor.withAlphaComponent(0.55)
+        let shell = NSBezierPath(roundedRect: bodyRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.8, yRadius: 2.8)
+        shell.lineWidth = 1.0
+        strokeColor.setStroke()
+        shell.stroke()
+
+        let cap = NSRect(x: bodyRect.maxX + 1, y: floor(bodyRect.midY - 2), width: 2, height: 4)
+        fill(cap, 1, strokeColor)
+
+        let inner = bodyRect.insetBy(dx: 2, dy: 2)
+        let clamped = max(0.06, min(1.0, Double(percent) / 100.0))
+        let fillW = max(1.5, inner.width * CGFloat(clamped))
+        let fillColor: NSColor
+        if charging {
+            fillColor = .systemGreen
+        } else if lowPower {
+            fillColor = .systemYellow
+        } else if percent <= 20 && !external {
+            fillColor = .systemRed
+        } else {
+            fillColor = .labelColor.withAlphaComponent(0.85)
+        }
+        fill(NSRect(x: inner.minX, y: inner.minY, width: fillW, height: inner.height), 1.4, fillColor)
+
+        if charging {
+            symbol("bolt.fill", bodyRect, .white, 7.5)
+        }
+    }
+
+    private func drawControlCenterCapsule() {
+        let iconName = item.traySymbol ?? "switch.2"
+        symbol(iconName, bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.88), compact ? 14 : 16)
+    }
+
+    private func drawVPNCapsule() {
+        let iconName = item.active ? "network.badge.shield.half.filled" : "network"
+        let color: NSColor = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.68)
+        symbol(iconName, bounds, color, compact ? 13.5 : 15)
+    }
+
+    private func drawAgentQuotaCapsule() {
+        let cells = item.trayAgentQuotaCells
+        guard !cells.isEmpty else {
+            symbol("sparkles", bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.85), compact ? 13.5 : 15)
+            return
+        }
+        func tintColor(for alert: TrayAgentQuotaCell.Alert) -> NSColor {
+            switch alert {
+            case .normal: return .systemGreen
+            case .warning: return .systemOrange
+            case .critical: return .systemRed
+            }
+        }
+        if compact {
+            let first = cells[0]
+            let color: NSColor = first.alert == .normal ? .labelColor : tintColor(for: first.alert)
+            text("\(first.label) \(first.value)", bounds.insetBy(dx: 4, dy: 0),
+                 .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold), color, centered: true)
+            return
+        }
+        let valFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        let lblFont = NSFont.systemFont(ofSize: 8.5, weight: .medium)
+        let cellGap: CGFloat = 10
+        let layouts: [(cell: TrayAgentQuotaCell, textW: CGFloat)] = cells.map { c in
+            let lw = ceil((c.label as NSString).size(withAttributes: [.font: lblFont]).width)
+            let vw = ceil((c.value as NSString).size(withAttributes: [.font: valFont]).width)
+            return (c, max(36, max(lw, vw)))
+        }
+        let totalW = layouts.reduce(0) { $0 + $1.textW } + CGFloat(max(0, layouts.count - 1)) * cellGap
+        var x = max(5, floor((bounds.width - totalW) / 2))
+        for entry in layouts {
+            let w = entry.textW
+            if x + w > bounds.width - 2 { break }
+            let tint = tintColor(for: entry.cell.alert)
+            let topH: CGFloat = 11
+            let botH: CGFloat = 14
+            let lineGap: CGFloat = 1
+            let totalH = topH + lineGap + botH
+            let topY: CGFloat = isFlipped ? floor((bounds.height - totalH) / 2) : floor((bounds.height - totalH) / 2) + botH + lineGap
+            let botY: CGFloat = isFlipped ? topY + topH + lineGap : floor((bounds.height - totalH) / 2)
+            text(entry.cell.label, NSRect(x: x, y: topY, width: w, height: topH),
+                 lblFont, .secondaryLabelColor.withAlphaComponent(0.88), centered: true)
+            text(entry.cell.value, NSRect(x: x, y: botY, width: w, height: botH),
+                 valFont, entry.cell.alert == .normal ? .labelColor : tint, centered: true)
+            x += w + cellGap
+        }
+    }
+
+    private func drawInputSourceCapsule() {
+        let badgeSize: CGFloat = compact ? 20 : 22
+        let badgeRect = NSRect(
+            x: floor(bounds.midX - badgeSize / 2),
+            y: floor(bounds.midY - badgeSize / 2),
+            width: badgeSize,
+            height: badgeSize
+        )
+        let path = NSBezierPath(roundedRect: badgeRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5.5, yRadius: 5.5)
+        NSColor.labelColor.withAlphaComponent(hovering ? 0.14 : 0.08).setFill()
+        path.fill()
+        NSColor.labelColor.withAlphaComponent(hovering ? 0.45 : 0.28).setStroke()
+        path.lineWidth = 1.0
+        path.stroke()
+        let fontSize: CGFloat = item.title.count > 1 ? (compact ? 9 : 9.5) : (compact ? 11 : 12)
+        text(item.title, badgeRect, .systemFont(ofSize: fontSize, weight: .semibold), .labelColor, centered: true)
     }
 }

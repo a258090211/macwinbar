@@ -178,12 +178,26 @@ enum AX {
         return nil
     }
 
-    static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = true) -> WindowSnapshot? {
-        guard let elements = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+    static func snapshot(_ app: AXUIElement, pid: pid_t, readControls: Bool = true,
+                         priorHandles: [AXUIElement] = []) -> WindowSnapshot? {
+        guard var elements = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        let catalog = WindowServer.SpaceCatalog()
+        // Keep previously verified AX handles for this PID that kAXWindowsAttribute may omit on other Spaces.
+        for handle in priorHandles {
+            var owner: pid_t = 0
+            if AXUIElementGetPid(handle, &owner) == .success, owner == pid,
+               !elements.contains(where: { CFEqual($0, handle) }) {
+                elements.append(handle)
+            }
+        }
+        // Supplement any other-Space windows omitted by Chromium/Electron via bounded RemoteToken discovery.
+        let discovered = WindowServer.OtherSpaceDiscovery.shared.discoverMissing(pid: pid, known: elements, catalog: catalog)
+        for handle in discovered where !elements.contains(where: { CFEqual($0, handle) }) {
+            elements.append(handle)
+        }
         var candidates: [(element: AXUIElement, info: WindowInfo, number: CGWindowID?)] = []
         candidates.reserveCapacity(elements.count)
         var needsMeta = false
-        let catalog = WindowServer.SpaceCatalog()
         let hasFullScreenSpaces = !catalog.fullScreenSpaces.isEmpty
         if hasFullScreenSpaces { needsMeta = true }
         for window in elements {

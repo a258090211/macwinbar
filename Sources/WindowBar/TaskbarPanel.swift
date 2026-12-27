@@ -16,6 +16,105 @@ private final class BarSurface: NSView {
     override func mouseExited(with event: NSEvent) { pointerChanged?(false) }
 }
 
+/// Companion floating glass island (Left: Now Playing; Right: Monitor + Control Center + Clock/Weather).
+private class TrayIslandPanel: NSPanel {
+    static func make(display: Display) -> TrayIslandPanel {
+        Glass.useDock ? ActiveMaterialIslandPanel(display: display) : TrayIslandPanel(display: display)
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    let strip: TaskbarView
+    private var glass: NSView
+    private var expanded: CGRect
+    private var barHeight: CGFloat
+    private var bottomGap: CGFloat
+    var pointerChanged: ((Bool) -> Void)?
+    private(set) var hasContent = false
+
+    init(display: Display) {
+        barHeight = display.barHeight
+        bottomGap = display.bottomGap
+        expanded = CGRect(x: display.visible.minX + 12, y: display.visible.minY, width: 60, height: barHeight + bottomGap)
+        strip = TaskbarView(frame: CGRect(origin: .zero, size: CGSize(width: 60, height: barHeight)))
+        glass = Glass.wrap(strip, radius: display.barRadius)
+        super.init(contentRect: expanded, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = true
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isMovable = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = !strip.nativeGlass
+        level = .floating
+        animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        let surface = BarSurface(frame: strip.bounds)
+        surface.addSubview(glass)
+        surface.pointerChanged = { [weak self] inside in self?.pointerChanged?(inside) }
+        contentView = surface
+    }
+
+    func update(display: Display, x: CGFloat, entries: [(item: BarItem, width: CGFloat)],
+                dividerBefore: Set<Int>, collapsed: Bool, parentHidden: Bool) {
+        hasContent = !entries.isEmpty
+        guard hasContent else {
+            if isVisible { orderOut(nil) }
+            return
+        }
+        if barHeight != display.barHeight || bottomGap != display.bottomGap {
+            barHeight = display.barHeight
+            bottomGap = display.bottomGap
+            Glass.radius(display.barRadius, on: glass)
+        }
+        let width = Self.measureWidth(entries: entries, compact: display.compact, dividerBefore: dividerBefore)
+        expanded = CGRect(x: floor(x), y: display.visible.minY, width: width, height: barHeight + bottomGap)
+        applyFrame(collapsed: collapsed)
+        strip.renderIsland(entries: entries, compact: display.compact, dividerBefore: dividerBefore)
+        if !parentHidden && !isVisible {
+            orderFrontRegardless()
+        }
+    }
+
+    func applyFrame(collapsed: Bool) {
+        guard hasContent else { return }
+        var rect = expanded
+        if collapsed { rect.size.height = 3 }
+        glass.isHidden = collapsed
+        if rect != frame { setFrame(rect, display: false); invalidateShadow() }
+        let shape = CGRect(x: 0, y: bottomGap, width: rect.width, height: barHeight)
+        if glass.frame != shape { glass.frame = shape }
+        if strip.frame != glass.bounds { strip.frame = glass.bounds }
+    }
+
+    static func measureWidth(entries: [(item: BarItem, width: CGFloat)], compact: Bool, dividerBefore: Set<Int>) -> CGFloat {
+        guard !entries.isEmpty else { return 0 }
+        let margin: CGFloat = compact ? 6 : 7
+        let gap: CGFloat = 2
+        let dividerSpace: CGFloat = 11
+        var total = margin * 2
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 {
+                total += dividerBefore.contains(idx) ? dividerSpace : gap
+            }
+            total += entry.width
+        }
+        return ceil(total)
+    }
+}
+
+private final class ActiveMaterialIslandPanel: TrayIslandPanel {
+    @objc(_hasActiveAppearance) dynamic func materialActive() -> Bool { true }
+    @objc(_hasActiveAppearanceIgnoringKeyFocus) dynamic func materialVisible() -> Bool { true }
+    @objc(_hasKeyAppearance) dynamic func materialKey() -> Bool { true }
+    @objc(_hasMainAppearance) dynamic func materialMain() -> Bool { true }
+    @objc(_hasActiveControls) dynamic func materialControls() -> Bool { true }
+}
+
 class TaskbarPanel: NSPanel {
     static func make(display: Display) -> TaskbarPanel {
         Glass.useDock ? ActiveMaterialPanel(display: display) : TaskbarPanel(display: display)
@@ -29,9 +128,14 @@ class TaskbarPanel: NSPanel {
     private var expanded: CGRect
     private var hideTimer: Timer?
     private var collapsed = false
+    private var manuallyHidden = false
     var autoHide = false { didSet { updatePresence() } }
     private var launcherOwners = Set<ObjectIdentifier>()
     var showingLauncher: Bool { !launcherOwners.isEmpty }
+
+    private let leftIsland: TrayIslandPanel
+    private let rightIsland: TrayIslandPanel
+
     func setLauncher(_ owner: AnyObject, visible: Bool) {
         let id = ObjectIdentifier(owner)
         let changed = visible ? launcherOwners.insert(id).inserted : (launcherOwners.remove(id) != nil)
@@ -45,6 +149,8 @@ class TaskbarPanel: NSPanel {
         expanded = display.bar(width: 240)
         strip = TaskbarView(frame: CGRect(origin: .zero, size: expanded.size))
         glass = Glass.wrap(strip, radius: display.barRadius)
+        leftIsland = TrayIslandPanel.make(display: display)
+        rightIsland = TrayIslandPanel.make(display: display)
         super.init(contentRect: expanded, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -62,25 +168,117 @@ class TaskbarPanel: NSPanel {
         surface.addSubview(glass)
         surface.pointerChanged = { [weak self] inside in self?.updatePresence(inside: inside) }
         contentView = surface
+
+        leftIsland.pointerChanged = { [weak self] inside in self?.updatePresence(inside: inside) }
+        rightIsland.pointerChanged = { [weak self] inside in self?.updatePresence(inside: inside) }
+        leftIsland.strip.invoke = { [weak self] id, view, right in self?.strip.invoke?(id, view, right) }
+        rightIsland.strip.invoke = { [weak self] id, view, right in self?.strip.invoke?(id, view, right) }
     }
 
-    func render(pins: [BarItem], tasks: [BarItem], needsPermission: Bool, clock: BarItem = BarItem(id: .clock),
-                compact: Bool, drawer: Bool = true, trash: BarItem? = nil, showDesktop: BarItem? = nil) {
+    override func orderFrontRegardless() {
+        manuallyHidden = false
+        super.orderFrontRegardless()
+        if leftIsland.hasContent { leftIsland.orderFrontRegardless() }
+        if rightIsland.hasContent { rightIsland.orderFrontRegardless() }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        manuallyHidden = true
+        super.orderOut(sender)
+        leftIsland.orderOut(sender)
+        rightIsland.orderOut(sender)
+    }
+
+    func render(pins: [BarItem], tasks: [BarItem], needsPermission: Bool, clock: BarItem? = nil,
+                compact: Bool, drawer: Bool = true, trash: BarItem? = nil, showDesktop: BarItem? = nil,
+                nowPlaying: BarItem? = nil, nowPlayingWidth: CGFloat = 0,
+                monitor: BarItem? = nil, monitorWidth: CGFloat = 0,
+                agentQuota: BarItem? = nil, agentQuotaWidth: CGFloat = 0,
+                vpn: BarItem? = nil,
+                inputSource: BarItem? = nil,
+                controlCenter: BarItem? = nil,
+                weather: BarItem? = nil, weatherWidth: CGFloat = 0,
+                clockWidth: CGFloat = 0) {
         guard !strip.isDragging else { return }
         if compact != display.compact {
             display.compact = compact
             Glass.radius(display.barRadius, on: glass)
         }
+
+        let edgeMargin: CGFloat = 12
+        let islandGap: CGFloat = 10
+        let screenW = display.visible.width
+
+        // 1. Left Island: Now Playing
+        let leftEntries: [(item: BarItem, width: CGFloat)] = (nowPlaying != nil && nowPlayingWidth > 0 && screenW >= 720)
+            ? [(nowPlaying!, nowPlayingWidth)]
+            : []
+        let leftWidth = TrayIslandPanel.measureWidth(entries: leftEntries, compact: compact, dividerBefore: [])
+        leftIsland.update(
+            display: display,
+            x: display.visible.minX + edgeMargin,
+            entries: leftEntries,
+            dividerBefore: [],
+            collapsed: collapsed,
+            parentHidden: manuallyHidden
+        )
+
+        // 2. Right Island: System Monitor + Input Source + Control Center + Clock/Calendar/Weather
+        var rightEntries: [(item: BarItem, width: CGFloat)] = []
+        var rightDividers = Set<Int>()
+        if let monitor, monitorWidth > 0, screenW >= 760 {
+            rightEntries.append((monitor, monitorWidth))
+        }
+        if let agentQuota, agentQuotaWidth > 0, screenW >= 700 {
+            if !rightEntries.isEmpty { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((agentQuota, agentQuotaWidth))
+        }
+        if let vpn, screenW >= 620 {
+            if !rightEntries.isEmpty && agentQuota == nil { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((vpn, compact ? 28 : 30))
+        }
+        if let inputSource, screenW >= 560 {
+            if !rightEntries.isEmpty && vpn == nil { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((inputSource, compact ? 28 : 30))
+        }
+        if let controlCenter, screenW >= 560 {
+            if !rightEntries.isEmpty && inputSource == nil && vpn == nil { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((controlCenter, compact ? 30 : 34))
+        }
+        if let weather, weatherWidth > 0, screenW >= 680 {
+            if !rightEntries.isEmpty { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((weather, weatherWidth))
+        }
+        if let clock, clockWidth > 0, screenW >= 600 {
+            if !rightEntries.isEmpty && weather == nil { rightDividers.insert(rightEntries.count) }
+            rightEntries.append((clock, clockWidth))
+        }
+        let rightWidth = TrayIslandPanel.measureWidth(entries: rightEntries, compact: compact, dividerBefore: rightDividers)
+        rightIsland.update(
+            display: display,
+            x: display.visible.maxX - edgeMargin - rightWidth,
+            entries: rightEntries,
+            dividerBefore: rightDividers,
+            collapsed: collapsed,
+            parentHidden: manuallyHidden
+        )
+
+        // 3. Center Island: Window Management (stays centered & never overlaps left/right islands)
+        let leftClear = leftWidth > 0 ? (edgeMargin + leftWidth + islandGap) : edgeMargin
+        let rightClear = rightWidth > 0 ? (edgeMargin + rightWidth + islandGap) : edgeMargin
+        let maxCenterBudget = max(200, floor(screenW - leftClear - rightClear))
         let items = BarItem.combined(pins: pins, tasks: tasks)
-        let layout = StripLayout(screenWidth: display.visible.width,
+        let layout = StripLayout(screenWidth: min(screenW, maxCenterBudget + 24),
                                  preferredWidths: items.map(\.preferredWidth), compact: compact,
                                  permission: needsPermission, drawer: drawer,
                                  trash: trash != nil, showDesktop: showDesktop != nil)
-        let bar = display.bar(width: layout.width)
-        expanded = CGRect(x: bar.minX, y: display.visible.minY, width: bar.width,
-                          height: bar.height + display.bottomGap)
+        let barW = min(layout.width, maxCenterBudget)
+        let idealX = floor(display.visible.midX - barW / 2)
+        let clampedX = min(max(display.visible.minX + leftClear, idealX), display.visible.maxX - rightClear - barW)
+        expanded = CGRect(x: clampedX, y: display.visible.minY, width: barW,
+                          height: display.barHeight + display.bottomGap)
         applyFrame()
-        strip.render(tasks: items, needsPermission: needsPermission, clock: clock, layout: layout,
+        strip.render(tasks: items, needsPermission: needsPermission, clock: nil, layout: layout,
                      drawerBadge: drawerBadge, trashItem: trash, showDesktopItem: showDesktop)
     }
 
@@ -92,17 +290,26 @@ class TaskbarPanel: NSPanel {
         let shape = CGRect(x: 0, y: display.bottomGap, width: rect.width, height: display.barHeight)
         if glass.frame != shape { glass.frame = shape }
         if strip.frame != glass.bounds { strip.frame = glass.bounds }
+        leftIsland.applyFrame(collapsed: collapsed)
+        rightIsland.applyFrame(collapsed: collapsed)
+    }
+
+    private func pointerOverAnyBar() -> Bool {
+        let loc = NSEvent.mouseLocation
+        return frame.contains(loc)
+            || (leftIsland.isVisible && leftIsland.frame.contains(loc))
+            || (rightIsland.isVisible && rightIsland.frame.contains(loc))
     }
 
     func updatePresence(inside: Bool? = nil) {
         hideTimer?.invalidate()
-        let hovering = inside ?? frame.contains(NSEvent.mouseLocation)
+        let hovering = (inside == true) || pointerOverAnyBar()
         if !autoHide || hovering || showingLauncher || showingMembers || strip.isDragging {
             if collapsed { collapsed = false; applyFrame() }
         } else {
             hideTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, !self.frame.contains(NSEvent.mouseLocation), !self.strip.isDragging,
+                    guard let self, !self.pointerOverAnyBar(), !self.strip.isDragging,
                           !self.showingLauncher, !self.showingMembers else { return }
                     self.collapsed = true
                     self.applyFrame()
