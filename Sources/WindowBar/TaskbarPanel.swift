@@ -129,6 +129,7 @@ class TaskbarPanel: NSPanel {
     private var hideTimer: Timer?
     private var collapsed = false
     private var manuallyHidden = false
+    private(set) var hiddenForFullScreen = false
     var autoHide = false { didSet { updatePresence() } }
     private var launcherOwners = Set<ObjectIdentifier>()
     var showingLauncher: Bool { !launcherOwners.isEmpty }
@@ -177,6 +178,7 @@ class TaskbarPanel: NSPanel {
 
     override func orderFrontRegardless() {
         manuallyHidden = false
+        guard !hiddenForFullScreen else { return }
         super.orderFrontRegardless()
         if leftIsland.hasContent { leftIsland.orderFrontRegardless() }
         if rightIsland.hasContent { rightIsland.orderFrontRegardless() }
@@ -189,9 +191,29 @@ class TaskbarPanel: NSPanel {
         rightIsland.orderOut(sender)
     }
 
+    func setHiddenForFullScreen(_ hide: Bool, globallyHidden: Bool) {
+        if hide {
+            let changed = !hiddenForFullScreen
+            hiddenForFullScreen = true
+            if changed || isVisible || leftIsland.isVisible || rightIsland.isVisible {
+                super.orderOut(nil)
+                leftIsland.orderOut(nil)
+                rightIsland.orderOut(nil)
+            }
+        } else if hiddenForFullScreen {
+            hiddenForFullScreen = false
+            if !globallyHidden && !manuallyHidden {
+                super.orderFrontRegardless()
+                if leftIsland.hasContent { leftIsland.orderFrontRegardless() }
+                if rightIsland.hasContent { rightIsland.orderFrontRegardless() }
+            }
+        }
+    }
+
     func render(pins: [BarItem], tasks: [BarItem], needsPermission: Bool, clock: BarItem? = nil,
                 compact: Bool, drawer: Bool = true, trash: BarItem? = nil, showDesktop: BarItem? = nil,
                 nowPlaying: BarItem? = nil, nowPlayingWidth: CGFloat = 0,
+                nowPlayingControls: [(item: BarItem, width: CGFloat)] = [],
                 monitor: BarItem? = nil, monitorWidth: CGFloat = 0,
                 agentQuota: BarItem? = nil, agentQuotaWidth: CGFloat = 0,
                 vpn: BarItem? = nil,
@@ -209,18 +231,25 @@ class TaskbarPanel: NSPanel {
         let islandGap: CGFloat = 10
         let screenW = display.visible.width
 
-        // 1. Left Island: Now Playing
-        let leftEntries: [(item: BarItem, width: CGFloat)] = (nowPlaying != nil && nowPlayingWidth > 0 && screenW >= 720)
-            ? [(nowPlaying!, nowPlayingWidth)]
-            : []
-        let leftWidth = TrayIslandPanel.measureWidth(entries: leftEntries, compact: compact, dividerBefore: [])
+        // 1. Left Island: Now Playing (Track + Lyrics + Inline Playback Controls)
+        var leftEntries: [(item: BarItem, width: CGFloat)] = []
+        var leftDividers = Set<Int>()
+        if let nowPlaying, nowPlayingWidth > 0, screenW >= 720 {
+            leftEntries.append((nowPlaying, nowPlayingWidth))
+            if !nowPlayingControls.isEmpty, screenW >= 820 {
+                leftDividers.insert(leftEntries.count)
+                leftEntries.append(contentsOf: nowPlayingControls)
+            }
+        }
+        let leftWidth = TrayIslandPanel.measureWidth(entries: leftEntries, compact: compact, dividerBefore: leftDividers)
+        let isBarHidden = manuallyHidden || hiddenForFullScreen
         leftIsland.update(
             display: display,
             x: display.visible.minX + edgeMargin,
             entries: leftEntries,
-            dividerBefore: [],
+            dividerBefore: leftDividers,
             collapsed: collapsed,
-            parentHidden: manuallyHidden
+            parentHidden: isBarHidden
         )
 
         // 2. Right Island: System Monitor + Input Source + Control Center + Clock/Calendar/Weather
@@ -260,7 +289,7 @@ class TaskbarPanel: NSPanel {
             entries: rightEntries,
             dividerBefore: rightDividers,
             collapsed: collapsed,
-            parentHidden: manuallyHidden
+            parentHidden: isBarHidden
         )
 
         // 3. Center Island: Window Management (stays centered & never overlaps left/right islands)

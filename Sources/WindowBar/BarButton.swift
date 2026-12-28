@@ -3,7 +3,8 @@ import AppKit
 struct BarItem: Equatable {
     enum ID: Hashable {
         case launcher, permission, pin(URL), task(UUID), app(pid_t), overflow, drawer, trash, showDesktop, settings, clock
-        case nowPlaying, systemMonitor, controlCenter, inputSource, weather, vpn, agentQuota
+        case nowPlaying, nowPlayingPrev, nowPlayingPlayPause, nowPlayingNext
+        case systemMonitor, controlCenter, inputSource, weather, vpn, agentQuota
 
         var draggable: Bool {
             switch self { case .pin, .task: return true; default: return false }
@@ -683,6 +684,12 @@ final class BarButton: NSButton {
                 drawClockCapsule()
             case .nowPlaying:
                 drawNowPlayingCapsule()
+            case .nowPlayingPrev:
+                drawNowPlayingControlCapsule(symbolName: "backward.fill", emphasized: false)
+            case .nowPlayingPlayPause:
+                drawNowPlayingControlCapsule(symbolName: item.active ? "pause.fill" : "play.fill", emphasized: true)
+            case .nowPlayingNext:
+                drawNowPlayingControlCapsule(symbolName: "forward.fill", emphasized: false)
             case .systemMonitor:
                 drawSystemMonitorCapsule()
             case .controlCenter:
@@ -771,10 +778,82 @@ final class BarButton: NSButton {
             symbol(iconName, bounds, iconColor, compact ? 13.5 : 15)
             return
         }
-        let iconRect = NSRect(x: 6, y: 0, width: 16, height: bounds.height)
-        symbol(iconName, iconRect, iconColor, compact ? 12 : 13.5)
-        let titleRect = NSRect(x: 24, y: 0, width: max(1, bounds.width - 30), height: bounds.height)
-        text(item.title, titleRect, .systemFont(ofSize: compact ? 10.5 : 11.5, weight: .medium), .labelColor)
+
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let artSize: CGFloat = compact ? 20 : 24
+        let artX: CGFloat = 6
+        let artY = floor((bounds.height - artSize) / 2)
+        let artRect = NSRect(x: artX, y: artY, width: artSize, height: artSize)
+
+        if let art = item.icon {
+            NSGraphicsContext.saveGraphicsState()
+            let clip = NSBezierPath(roundedRect: artRect, xRadius: compact ? 5 : 6, yRadius: compact ? 5 : 6)
+            clip.addClip()
+            art.draw(in: artRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            NSGraphicsContext.restoreGraphicsState()
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.14).setStroke()
+            let border = NSBezierPath(roundedRect: artRect.insetBy(dx: 0.5, dy: 0.5),
+                                      xRadius: compact ? 4.5 : 5.5, yRadius: compact ? 4.5 : 5.5)
+            border.lineWidth = 0.75
+            border.stroke()
+        } else {
+            let bg = (item.active ? NSColor.controlAccentColor : NSColor.labelColor)
+                .withAlphaComponent(item.active ? (dark ? 0.22 : 0.14) : 0.08)
+            fill(artRect, compact ? 5 : 6, bg)
+            symbol(iconName, artRect, iconColor, compact ? 11 : 12.5)
+        }
+
+        let textX = artRect.maxX + 7
+        let textW = max(1, bounds.width - textX - 6)
+
+        if let sub = item.traySubtitle, !sub.isEmpty {
+            let titleFont = NSFont.systemFont(ofSize: compact ? 9.5 : 11, weight: .semibold)
+            let subFont = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .medium)
+            let topH: CGFloat = compact ? 12 : 14
+            let botH: CGFloat = compact ? 11 : 13
+            let lineGap: CGFloat = 1
+            let totalH = topH + lineGap + botH
+            let topY: CGFloat = isFlipped
+                ? floor((bounds.height - totalH) / 2)
+                : floor((bounds.height - totalH) / 2) + botH + lineGap
+            let botY: CGFloat = isFlipped
+                ? topY + topH + lineGap
+                : floor((bounds.height - totalH) / 2)
+
+            text(item.title, NSRect(x: textX, y: topY, width: textW, height: topH),
+                 titleFont, .labelColor)
+            let subColor: NSColor = (item.trayAccentPositive && item.active)
+                ? .controlAccentColor
+                : .secondaryLabelColor
+            text(sub, NSRect(x: textX, y: botY, width: textW, height: botH),
+                 subFont, subColor)
+        } else {
+            let titleRect = NSRect(x: textX, y: 0, width: textW, height: bounds.height)
+            text(item.title, titleRect, .systemFont(ofSize: compact ? 10.5 : 11.5, weight: .medium), .labelColor)
+        }
+    }
+
+    private func drawNowPlayingControlCapsule(symbolName: String, emphasized: Bool) {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if emphasized && item.active {
+            let size: CGFloat = compact ? 20 : 24
+            let circle = NSRect(
+                x: floor((bounds.width - size) / 2),
+                y: floor((bounds.height - size) / 2),
+                width: size,
+                height: size
+            )
+            fill(circle, size / 2, NSColor.controlAccentColor.withAlphaComponent(dark ? 0.24 : 0.16))
+        }
+        let color: NSColor
+        if emphasized {
+            color = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.90)
+        } else {
+            color = .labelColor.withAlphaComponent(hovering ? 0.96 : 0.78)
+        }
+        let drawRect = symbolName == "play.fill" ? bounds.offsetBy(dx: 0.75, dy: 0) : bounds
+        let pt: CGFloat = emphasized ? (compact ? 10.5 : 12) : (compact ? 9.5 : 11)
+        symbol(symbolName, drawRect, color, pt)
     }
 
     private func drawSystemMonitorCapsule() {

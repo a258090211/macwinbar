@@ -256,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return }
                     self.dismissAllPopovers()
                     self.split.cancelGesture()
+                    self.scheduleFullScreenSync()
                     self.rescan()
                 }
             })
@@ -634,6 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduleAvoidance(windows, apps: apps)
         actions.discardClosed(keeping: windows)
         let entries = Dictionary(uniqueKeysWithValues: zip(windows, titles).map { ($0.id, ($0, $1)) })
+        syncFullScreenVisibility()
         for (i, panel) in panels.enumerated() {
             panel.drawerBadge = badges.newBadge(for: launcher.drawer, names: launcher.drawer.map(launcher.name))
             let tasks: [BarItem]
@@ -715,7 +717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 help: desktopActive ? "再次点击恢复已收起的窗口" : "一键显示桌面（收起当前屏幕窗口）",
                 active: desktopActive
             ) : nil
-            let (nowPlayingItem, nowPlayingW) = makeNowPlayingBarItem()
+            let (nowPlayingItem, nowPlayingW, nowPlayingControls) = makeNowPlayingIsland()
             let (monitorItem, monitorW) = makeSystemMonitorBarItem()
             let (agentQuotaItem, agentQuotaW) = makeAgentQuotaBarItem()
             let vpnItem = makeVPNBarItem()
@@ -726,6 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clockItem, compact: compact,
                          trash: trashItem, showDesktop: desktopItem,
                          nowPlaying: nowPlayingItem, nowPlayingWidth: nowPlayingW,
+                         nowPlayingControls: nowPlayingControls,
                          monitor: monitorItem, monitorWidth: monitorW,
                          agentQuota: agentQuotaItem, agentQuotaWidth: agentQuotaW,
                          vpn: vpnItem,
@@ -822,6 +825,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 nowPlayingTray.toggle(above: panel, anchor: button)
             }
+        case .nowPlayingPrev:
+            NowPlayingEngine.shared.previousTrack()
+        case .nowPlayingPlayPause:
+            NowPlayingEngine.shared.togglePlayPause()
+        case .nowPlayingNext:
+            NowPlayingEngine.shared.nextTrack()
         case .settings:
             let menu = NSMenu()
             populate(menu)
@@ -1460,6 +1469,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.command("退出 WindowBar", symbol: "power") { NSApp.terminate(nil) }.keyEquivalent = "q"
     }
 
+    private var fullScreenSyncWorkItems: [DispatchWorkItem] = []
+
+    private func scheduleFullScreenSync() {
+        fullScreenSyncWorkItems.forEach { $0.cancel() }
+        fullScreenSyncWorkItems.removeAll()
+        syncFullScreenVisibility()
+        for delay in [0.25, 0.65] {
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.syncFullScreenVisibility() }
+            }
+            fullScreenSyncWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func syncFullScreenVisibility() {
+        guard !panels.isEmpty else { return }
+        let catalog = WindowServer.SpaceCatalog()
+        for (i, panel) in panels.enumerated() {
+            let isFS = catalog.isDisplayInFullScreen(uuid: panel.display.uuid, isPrimary: i == 0)
+            if isFS && !panel.hiddenForFullScreen {
+                dismissAllPopovers()
+            }
+            panel.setHiddenForFullScreen(isFS, globallyHidden: hidden)
+        }
+    }
+
     private func setHidden(_ value: Bool) {
         hidden = value
         split.update(panels: panels, enabled: index.trusted && !value, topEnabled: topSplit)
@@ -2066,6 +2102,14 @@ private extension AppDelegate {
             }
             .store(in: &trayCancellables)
 
+        NowPlayingEngine.shared.$isLoadingLyrics
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showNowPlaying else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
+
         WiFiController.shared.$isPoweredOn
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -2115,27 +2159,85 @@ private extension AppDelegate {
             .store(in: &trayCancellables)
     }
 
-    func makeNowPlayingBarItem() -> (BarItem?, CGFloat) {
-        guard showNowPlaying else { return (nil, 0) }
+    func makeNowPlayingIsland() -> (BarItem?, CGFloat, [(item: BarItem, width: CGFloat)]) {
+        guard showNowPlaying else { return (nil, 0, []) }
         let engine = NowPlayingEngine.shared
         let st = engine.state
-        let lyric = (engine.showLyricsInBar && st.isPlaying) ? engine.currentLyricLine : ""
-        let label = !lyric.isEmpty ? lyric : st.compactBarLabel
+
+        if !st.isActive {
+            let idle = BarItem(
+                id: .nowPlaying,
+                title: "正在播放",
+                help: "正在播放 · 点击打开媒体控制",
+                active: false,
+                traySymbol: "music.note"
+            )
+            return (idle, compact ? 30 : 34, [])
+        }
+
+        let hasLyric = engine.showLyricsInBar && !engine.currentLyricLine.isEmpty
+        let topTitle: String
+        let subtitle: String
+        let accentSubtitle: Bool
+
+        if hasLyric {
+            topTitle = st.artist.isEmpty ? st.displayTitle : "\(st.displayTitle) · \(st.artist)"
+            subtitle = "♪ \(engine.currentLyricLine)"
+            accentSubtitle = true
+        } else if engine.showLyricsInBar && engine.isLoadingLyrics {
+            topTitle = st.artist.isEmpty ? st.displayTitle : "\(st.displayTitle) · \(st.artist)"
+            subtitle = "正在匹配歌词…"
+            accentSubtitle = false
+        } else if !st.artist.isEmpty {
+            topTitle = st.displayTitle
+            subtitle = st.artist
+            accentSubtitle = false
+        } else {
+            topTitle = st.displayTitle
+            subtitle = st.isPlaying ? "正在播放" : "已暂停"
+            accentSubtitle = false
+        }
+
+        var icon: NSImage? = engine.artworkImage
+        if icon == nil, let data = st.artworkData {
+            icon = NSImage(data: data)
+        }
+        if icon == nil, let bundle = st.bundleIdentifier,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+            icon = launcher.icon(url)
+        }
+
         let item = BarItem(
             id: .nowPlaying,
-            title: label.isEmpty ? "正在播放" : label,
-            help: st.tooltip + (lyric.isEmpty ? "" : "\n♪ \(lyric)") + "\n左键打开播放控制 · 右键播放/暂停",
+            title: topTitle,
+            icon: icon,
+            help: st.tooltip + (hasLyric ? "\n♪ \(engine.currentLyricLine)" : "") + "\n左键展开歌词与音量控制 · 右键播放/暂停",
             active: st.isPlaying,
-            traySymbol: st.isPlaying ? "waveform" : "music.note"
+            traySubtitle: subtitle,
+            traySymbol: st.isPlaying ? "waveform" : "music.note",
+            trayAccentPositive: accentSubtitle
         )
-        if !st.isActive || compact {
-            return (item, compact ? 30 : 34)
-        }
-        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let textW = ceil((label as NSString).size(withAttributes: [.font: font]).width)
-        let maxW: CGFloat = !lyric.isEmpty ? 186 : 132
-        let width = min(maxW, max(68, textW + 32))
-        return (item, width)
+
+        let titleFont = NSFont.systemFont(ofSize: compact ? 9.5 : 11, weight: .semibold)
+        let subFont = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .medium)
+        let topW = ceil((topTitle as NSString).size(withAttributes: [.font: titleFont]).width)
+        let botW = ceil((subtitle as NSString).size(withAttributes: [.font: subFont]).width)
+        let textW = max(topW, botW)
+        let chromeW: CGFloat = compact ? 38 : 44
+        let minW: CGFloat = compact ? 112 : 136
+        let maxW: CGFloat = compact ? 174 : 228
+        let infoWidth = min(maxW, max(minW, textW + chromeW))
+
+        let ctrlW: CGFloat = compact ? 22 : 24
+        let playW: CGFloat = compact ? 24 : 26
+        let controls: [(item: BarItem, width: CGFloat)] = [
+            (BarItem(id: .nowPlayingPrev, title: "上一首", help: "上一首"), ctrlW),
+            (BarItem(id: .nowPlayingPlayPause, title: st.isPlaying ? "暂停" : "播放",
+                     help: st.isPlaying ? "暂停" : "播放", active: st.isPlaying), playW),
+            (BarItem(id: .nowPlayingNext, title: "下一首", help: "下一首"), ctrlW)
+        ]
+
+        return (item, infoWidth, controls)
     }
 
     func makeSystemMonitorBarItem() -> (BarItem?, CGFloat) {

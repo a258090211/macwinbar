@@ -190,6 +190,9 @@ extension WindowServer {
                    let id = (current["ManagedSpaceID"] as? NSNumber)?.uint64Value {
                     active.insert(id)
                     currentID = id
+                    if (current["type"] as? NSNumber)?.intValue == WindowServer.fullScreenSpaceType {
+                        fs.insert(id)
+                    }
                 }
                 guard let spaces = row["Spaces"] as? [[String: Any]] else { continue }
                 var ids = Set<UInt64>()
@@ -224,6 +227,21 @@ extension WindowServer {
             guard !memberships.isEmpty, memberships.isDisjoint(with: activeSpaces) else { return false }
             let known = displays.reduce(into: Set<UInt64>()) { $0.formUnion($1.spaces) }
             return memberships.isSubset(of: known)
+        }
+
+        func isDisplayInFullScreen(uuid: String, isPrimary: Bool) -> Bool {
+            guard !fullScreenSpaces.isEmpty, !displays.isEmpty else { return false }
+            if !uuid.isEmpty,
+               let info = displays.first(where: { $0.identifier.caseInsensitiveCompare(uuid) == .orderedSame }) {
+                return fullScreenSpaces.contains(info.currentSpace)
+            }
+            if isPrimary, let main = displays.first(where: { $0.identifier == "Main" }) {
+                return fullScreenSpaces.contains(main.currentSpace)
+            }
+            if displays.count == 1, let only = displays.first {
+                return fullScreenSpaces.contains(only.currentSpace)
+            }
+            return false
         }
 
         func otherSpaceDestination(for number: CGWindowID) -> (display: String, space: UInt64)? {
@@ -309,8 +327,17 @@ extension WindowServer {
     static func ensureCurrentSpace(for windowID: CGWindowID?) {
         guard let windowID, windowID != 0,
               let cid = connection?(), cid != 0,
-              let setCurrentSpace,
-              let dest = SpaceCatalog().otherSpaceDestination(for: windowID) else { return }
+              let setCurrentSpace else { return }
+        let catalog = SpaceCatalog()
+        guard let dest = catalog.otherSpaceDestination(for: windowID) else { return }
+        // Never use SLSManagedDisplaySetCurrentSpace to enter or leave a native full-screen Space:
+        // it bypasses Dock's transition state machine and can leave full-screen Space switches stuck.
+        // Native `_SLPSSetFrontProcessWithOptions` + `app.activate` + `AXRaise` handles full-screen transitions.
+        if catalog.fullScreenSpaces.contains(dest.space) { return }
+        if let displayInfo = catalog.displays.first(where: { $0.identifier == dest.display }),
+           catalog.fullScreenSpaces.contains(displayInfo.currentSpace) {
+            return
+        }
         setCurrentSpace(cid, dest.display as CFString, dest.space)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.45
         while ProcessInfo.processInfo.systemUptime < deadline {

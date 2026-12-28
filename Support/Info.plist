@@ -10,8 +10,8 @@
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
     <key>CFBundleAllowMixedLocalizations</key><true/>
-    <key>CFBundleShortVersionString</key><string>0.13.0</string>
-    <key>CFBundleVersion</key><string>37</string>
+    <key>CFBundleShortVersionString</key><string>0.13.1</string>
+    <key>CFBundleVersion</key><string>38</string>
     <key>SUFeedURL</key><string>https://github.com/a258090211/macwinbar/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>3+swVpFTs5nh1WADrLUIjFppJu55oJeBUzBHsqS9FfU=</string>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>

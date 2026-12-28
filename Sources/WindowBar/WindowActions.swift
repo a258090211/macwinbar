@@ -409,23 +409,20 @@ final class WindowActions {
 
     private func focus(_ window: AXUIElement, owner: AXUIElement, app: NSRunningApplication,
                        waking: Bool = false, fullScreen: Bool = false, windowNumber: CGWindowID? = nil) -> Bool {
-        // If the target window lives on another Space, switch to that Space explicitly and
-        // wait briefly for the transition to settle before raising and focusing.
         let targetID = windowNumber ?? WindowServer.number(window)
-        WindowServer.ensureCurrentSpace(for: targetID)
-        // Let the application choose its document before the foreground switch.
-        // A SkyLight-only switch can leave AppKit's key window on the previous document.
         let crossing = !app.isActive
-        let main = set(window, kAXMainAttribute, kCFBooleanTrue)
-        let raised = raise(window, restoring: waking)
         if fullScreen {
-            if crossing {
+            // Bring the exact full-screen window ID forward first so Dock animates to its Space
+            // even when the same app also owns a window on the current desktop Space.
+            let brought = targetID.map { WindowServer.bringForward(windowID: $0, pid: app.processIdentifier, app: app) } ?? false
+            let main = set(window, kAXMainAttribute, kCFBooleanTrue)
+            let raised = raise(window, restoring: waking)
+            if crossing || !app.isActive {
                 _ = app.activate(options: [])
                 if !Self.confirm(timeout: 0.09, { AX.bool(owner, kAXFrontmostAttribute) == true }) {
                     _ = set(owner, kAXFrontmostAttribute, kCFBooleanTrue)
                 }
             }
-            let brought = targetID.map { WindowServer.bringForward(windowID: $0, pid: app.processIdentifier, app: app) } ?? false
             if AX.child(owner, kAXFocusedWindowAttribute) != window {
                 _ = set(window, kAXMainAttribute, kCFBooleanTrue)
                 _ = raise(window, restoring: waking)
@@ -434,6 +431,13 @@ final class WindowActions {
             lastFocus = (app.processIdentifier, window, ProcessInfo.processInfo.systemUptime)
             return true
         }
+        // If the target window lives on another desktop Space, switch to that Space explicitly and
+        // wait briefly for the transition to settle before raising and focusing.
+        WindowServer.ensureCurrentSpace(for: targetID)
+        // Let the application choose its document before the foreground switch.
+        // A SkyLight-only switch can leave AppKit's key window on the previous document.
+        let main = set(window, kAXMainAttribute, kCFBooleanTrue)
+        let raised = raise(window, restoring: waking)
         guard raised || main else { return false }
         if crossing {
             if !app.activate(options: []), !set(owner, kAXFrontmostAttribute, kCFBooleanTrue) { return false }

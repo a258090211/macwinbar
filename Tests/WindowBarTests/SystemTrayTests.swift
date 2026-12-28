@@ -139,6 +139,35 @@ final class SystemTrayTests: XCTestCase {
         XCTAssertEqual(parsed?.artist, "周杰伦")
         XCTAssertNil(QQMusicParser.parseTitleAndArtist("QQ音乐"))
 
+        let barParsed = QQMusicParser.parseTitleAndArtist("歌曲名：Devil in Disguise - 歌手名：Marino")
+        XCTAssertEqual(barParsed?.title, "Devil in Disguise")
+        XCTAssertEqual(barParsed?.artist, "Marino")
+
+        let cnBarParsed = QQMusicParser.parseTitleAndArtist("歌曲名：稻香 - 歌手名：周杰伦")
+        XCTAssertEqual(cnBarParsed?.title, "稻香")
+        XCTAssertEqual(cnBarParsed?.artist, "周杰伦")
+
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("暂停播放"), true)
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("暂停"), true)
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("Pause"), true)
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("开始播放"), false)
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("播放"), false)
+        XCTAssertEqual(QQMusicParser.parsePlayPauseState("Play"), false)
+        XCTAssertNil(QQMusicParser.parsePlayPauseState("播放列表"))
+
+        XCTAssertEqual(
+            QQMusicParser.cleanedTrackTitle("Happy（《神偷奶爸2》电影主题曲）"),
+            "Happy"
+        )
+        XCTAssertEqual(
+            QQMusicParser.cleanedTrackTitle("Flashlight (From \"Pitch Perfect 2\" Soundtrack)（《完美音调2》电影主题曲）"),
+            "Flashlight"
+        )
+        XCTAssertEqual(
+            QQMusicParser.cleanedTrackTitle("Uptown Funk (Explicit)"),
+            "Uptown Funk"
+        )
+
         let pair1 = QQMusicParser.parseTimePair(from: ["晴天", "01:23 / 04:29"])
         XCTAssertEqual(pair1?.position, 83)
         XCTAssertEqual(pair1?.duration, 269)
