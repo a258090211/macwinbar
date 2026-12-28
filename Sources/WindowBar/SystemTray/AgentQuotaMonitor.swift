@@ -516,7 +516,7 @@ final class AgentQuotaStore: ObservableObject {
     private func scanAll(forceNetwork: Bool) {
         var result: [AgentQuotaCard] = []
         let customCards = scanCustomDropIns()
-        let customByID = Dictionary(uniqueKeysWithValues: customCards.map { ($0.id.lowercased(), $0) })
+        let customByID = Dictionary(customCards.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
 
         if let codex = scanCodex() {
             result.append(codex)

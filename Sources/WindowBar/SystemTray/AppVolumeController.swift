@@ -240,7 +240,10 @@ final class AppVolumeController: ObservableObject {
             guard let self else { return }
             let myPID = ProcessInfo.processInfo.processIdentifier
             let runningApps = NSWorkspace.shared.runningApplications
-            let appByPID = Dictionary(uniqueKeysWithValues: runningApps.map { ($0.processIdentifier, $0) })
+            let appByPID = Dictionary(
+                runningApps.compactMap { $0.processIdentifier > 0 ? ($0.processIdentifier, $0) : nil },
+                uniquingKeysWith: { first, _ in first }
+            )
 
             var foundByPID: [pid_t: AppAudioSession] = [:]
 

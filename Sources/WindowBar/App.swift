@@ -594,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 legacy = legacyHidden.union(keys.compactMap { mini.contains($0.value) ? $0.key : nil })
             }
         }
-        let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        let apps = Dictionary(index.apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         badges.ingestWindowTitles(windows.map { w in
             let app = apps[w.pid]
             return (url: app?.bundleURL, appName: app?.localizedName ?? "", bundleID: app?.bundleIdentifier, title: w.title, isActive: app?.isActive == true)
@@ -1704,7 +1704,7 @@ private extension AppDelegate {
 
     func entries(for slot: Slot, panel: TaskbarPanel) -> [GroupEntry] {
         let windows = index.windows
-        let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        let apps = Dictionary(index.apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         let displays = panels.map(\.display)
         let titles = TaskTitle.distinct(windows.map { w in
             TaskTitle(pid: w.pid, title: w.title.isEmpty ? apps[w.pid]?.localizedName ?? "应用" : w.title)
@@ -1847,7 +1847,7 @@ private extension AppDelegate {
     func hasRestorableDesktopWindows(on screenID: UInt32) -> Bool {
         guard let saved = desktopHidden[screenID], !saved.isEmpty else { return false }
         let windows = Dictionary(uniqueKeysWithValues: index.windows.map { ($0.id, $0) })
-        let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        let apps = Dictionary(index.apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         return saved.contains { id in
             guard let w = windows[id], let app = apps[w.pid] else { return false }
             return w.minimized || app.isHidden
@@ -1874,7 +1874,7 @@ private extension AppDelegate {
 
         guard let screenIdx = panels.firstIndex(of: panel) else { return }
         let displays = panels.map(\.display)
-        let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        let apps = Dictionary(index.apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         let spaces = WindowServer.CurrentSpaces()
         let visibleIDs = index.windows.compactMap { w -> UUID? in
             guard w.available, !w.minimized, !w.fullScreen, !w.reopenApplication,
@@ -1930,7 +1930,7 @@ private extension AppDelegate {
 
     func switcherEntries(forDisplay displayIndex: Int? = nil) -> [SwitcherEntry] {
         let windows = index.windows
-        let apps = Dictionary(uniqueKeysWithValues: index.apps.map { ($0.processIdentifier, $0) })
+        let apps = Dictionary(index.apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         let displays = panels.map(\.display)
         let titles = TaskTitle.distinct(windows.map { w in
             TaskTitle(pid: w.pid, title: w.title.isEmpty ? apps[w.pid]?.localizedName ?? "应用" : w.title)
