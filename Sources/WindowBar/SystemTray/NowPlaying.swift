@@ -64,6 +64,29 @@ enum LRCParser {
     }
 }
 
+private struct QQSearchResponse: Decodable {
+    struct DataBlock: Decodable {
+        struct SongBlock: Decodable {
+            struct Song: Decodable {
+                struct Singer: Decodable {
+                    let name: String?
+                }
+                let songmid: String?
+                let songname: String?
+                let interval: Double?
+                let singer: [Singer]?
+            }
+            let list: [Song]?
+        }
+        let song: SongBlock?
+    }
+    let data: DataBlock?
+}
+
+private struct QQLyricResponse: Decodable {
+    let lyric: String?
+}
+
 private struct LRCLibRecord: Decodable {
     let trackName: String?
     let artistName: String?
@@ -99,6 +122,7 @@ struct LyricsFetchResult {
     let lines: [LyricsLine]
     let synced: Bool
     let duration: Double
+    let source: String
 }
 
 private final class LyricsCacheStore {
@@ -108,7 +132,7 @@ private final class LyricsCacheStore {
 
     private init() {
         if let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
-            let dir = base.appendingPathComponent("WindowBar/lyrics", isDirectory: true)
+            let dir = base.appendingPathComponent("WindowBar/lyrics_v2", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             cacheDir = dir
         } else {
@@ -145,66 +169,199 @@ private final class LyricsCacheStore {
         return artist.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func fetch(title: String, artist: String, duration: Double, completion: @escaping (LyricsFetchResult) -> Void) {
+    private static func decodeHTMLEntities(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+    }
+
+    func fetch(title: String, artist: String, duration: Double, forceRefresh: Bool = false, completion: @escaping (LyricsFetchResult) -> Void) {
         let key = "\(title.lowercased())|\(artist.lowercased())"
-        if let cached = memory[key] {
-            completion(cached)
-            return
-        }
-        if let url = diskURL(for: key), let raw = try? String(contentsOf: url, encoding: .utf8), !raw.isEmpty {
-            let parsed = LRCParser.parse(raw)
-            if !parsed.isEmpty {
-                let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: duration))
-                memory[key] = res
-                completion(res)
+        if forceRefresh {
+            memory.removeValue(forKey: key)
+            if let url = diskURL(for: key) { try? FileManager.default.removeItem(at: url) }
+        } else {
+            if let cached = memory[key] {
+                completion(cached)
                 return
             }
-            let plain = raw.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .enumerated()
-                .map { LyricsLine(id: $0.offset, time: 0, text: $0.element) }
-            if !plain.isEmpty {
-                let res = LyricsFetchResult(lines: plain, synced: false, duration: duration)
-                memory[key] = res
-                completion(res)
-                return
-            }
-        }
-
-        // Network lookup via lrclib.net (free public synced-lyrics database)
-        let cleanTitle = Self.cleanedTitle(title)
-        let cleanArtist = Self.primaryArtist(artist)
-        var comps = URLComponents(string: "https://lrclib.net/api/get")!
-        var items = [URLQueryItem(name: "track_name", value: cleanTitle.isEmpty ? title : cleanTitle)]
-        if !cleanArtist.isEmpty { items.append(URLQueryItem(name: "artist_name", value: cleanArtist)) }
-        if duration > 1 { items.append(URLQueryItem(name: "duration", value: "\(Int(round(duration)))")) }
-        comps.queryItems = items
-
-        guard let reqURL = comps.url else {
-            completion(LyricsFetchResult(lines: [], synced: false, duration: duration))
-            return
-        }
-        var req = URLRequest(url: reqURL, timeoutInterval: 8)
-        req.setValue("WindowBar/0.13 (macOS)", forHTTPHeaderField: "User-Agent")
-
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
-            if let http = response as? HTTPURLResponse, http.statusCode == 200,
-               let data, let rec = try? JSONDecoder().decode(LRCLibRecord.self, from: data) {
-                if let res = self?.decodeAndSave(key: key, record: rec, fallbackDuration: duration) {
+            if let url = diskURL(for: key), let raw = try? String(contentsOf: url, encoding: .utf8), !raw.isEmpty {
+                var source = "本地缓存"
+                var body = raw
+                if raw.hasPrefix("#source:") {
+                    if let nl = raw.firstIndex(of: "\n") {
+                        source = String(raw[raw.index(raw.startIndex, offsetBy: 8)..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        body = String(raw[raw.index(after: nl)...])
+                    }
+                }
+                let parsed = LRCParser.parse(body)
+                if !parsed.isEmpty {
+                    let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: duration), source: source)
+                    memory[key] = res
+                    completion(res)
+                    return
+                }
+                let plain = body.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .enumerated()
+                    .map { LyricsLine(id: $0.offset, time: 0, text: $0.element) }
+                if !plain.isEmpty {
+                    let res = LyricsFetchResult(lines: plain, synced: false, duration: duration, source: source)
+                    memory[key] = res
                     completion(res)
                     return
                 }
             }
-            // Fallback: fuzzy search endpoint (with cleaned title/primary artist retry)
-            let queries = Self.buildSearchQueries(title: title, artist: artist)
+        }
+
+        let cleanTitle = Self.cleanedTitle(title)
+        let targetTitle = cleanTitle.isEmpty ? title : cleanTitle
+        let cleanArtist = Self.primaryArtist(artist)
+
+        // Priority 1: QQ Music public lyric API (most accurate for QQ Music catalog & Chinese/cover tracks)
+        fetchQQMusicLyrics(key: key, title: targetTitle, fullArtist: artist, primaryArtist: cleanArtist, fallbackDuration: duration) { [weak self] qqRes in
+            if let qqRes, !qqRes.lines.isEmpty {
+                completion(qqRes)
+                return
+            }
+            // Priority 2: NetEase Cloud Music public lyric API
+            self?.fetchNetEaseFallback(key: key, title: targetTitle, fullArtist: artist, primaryArtist: cleanArtist, fallbackDuration: duration) { neRes in
+                if let neRes, !neRes.lines.isEmpty {
+                    completion(neRes)
+                    return
+                }
+                // Priority 3: lrclib.net (strict artist matching)
+                self?.fetchLRCLib(key: key, title: targetTitle, fullArtist: artist, primaryArtist: cleanArtist, fallbackDuration: duration, completion: completion)
+            }
+        }
+    }
+
+    private func fetchQQMusicLyrics(
+        key: String,
+        title: String,
+        fullArtist: String,
+        primaryArtist: String,
+        fallbackDuration: Double,
+        completion: @escaping (LyricsFetchResult?) -> Void
+    ) {
+        let query = primaryArtist.isEmpty ? title : "\(title) \(primaryArtist)"
+        var comps = URLComponents(string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp")!
+        comps.queryItems = [
+            URLQueryItem(name: "p", value: "1"),
+            URLQueryItem(name: "n", value: "6"),
+            URLQueryItem(name: "w", value: query),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = comps.url else { completion(nil); return }
+        var req = URLRequest(url: url, timeoutInterval: 7)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self, let data,
+                  let resp = try? JSONDecoder().decode(QQSearchResponse.self, from: data),
+                  let songs = resp.data?.song?.list, !songs.isEmpty else {
+                completion(nil)
+                return
+            }
+
+            let matched = songs.compactMap { song -> (song: QQSearchResponse.DataBlock.SongBlock.Song, score: Int)? in
+                guard let mid = song.songmid, !mid.isEmpty else { return nil }
+                let candTitle = song.songname ?? ""
+                let candArtist = (song.singer?.compactMap(\.name).joined(separator: " / ")) ?? ""
+                guard QQMusicParser.titleMatches(target: title, candidate: candTitle),
+                      QQMusicParser.artistMatches(target: fullArtist, candidate: candArtist) else {
+                    return nil
+                }
+                var sc = 50
+                if Self.cleanedTitle(candTitle).caseInsensitiveCompare(title) == .orderedSame { sc += 40 }
+                if !primaryArtist.isEmpty && candArtist.localizedCaseInsensitiveContains(primaryArtist) { sc += 30 }
+                if fallbackDuration > 1, let dur = song.interval, dur > 1 {
+                    let diff = abs(dur - fallbackDuration)
+                    if diff <= 3 { sc += 25 } else if diff <= 10 { sc += 10 } else if diff > 40 { sc -= 20 }
+                }
+                return (song, sc)
+            }.max(by: { $0.score < $1.score })?.song
+
+            guard let best = matched, let mid = best.songmid else {
+                completion(nil)
+                return
+            }
+
+            var lComps = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")!
+            lComps.queryItems = [
+                URLQueryItem(name: "songmid", value: mid),
+                URLQueryItem(name: "format", value: "json"),
+                URLQueryItem(name: "nobase64", value: "1")
+            ]
+            guard let lURL = lComps.url else { completion(nil); return }
+            var lReq = URLRequest(url: lURL, timeoutInterval: 7)
+            lReq.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            lReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+
+            let bestDur = (best.interval ?? 0) > 1 ? (best.interval ?? 0) : fallbackDuration
+            URLSession.shared.dataTask(with: lReq) { [weak self] lData, _, _ in
+                guard let self, let lData,
+                      let lResp = try? JSONDecoder().decode(QQLyricResponse.self, from: lData),
+                      let rawEncoded = lResp.lyric, !rawEncoded.isEmpty else {
+                    completion(nil)
+                    return
+                }
+                let raw = Self.decodeHTMLEntities(rawEncoded)
+                let parsed = LRCParser.parse(raw)
+                if !parsed.isEmpty {
+                    let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: bestDur), source: "QQ音乐")
+                    self.save(key: key, source: "QQ音乐", raw: raw, result: res)
+                    completion(res)
+                    return
+                }
+                completion(nil)
+            }.resume()
+        }.resume()
+    }
+
+    private func fetchLRCLib(
+        key: String,
+        title: String,
+        fullArtist: String,
+        primaryArtist: String,
+        fallbackDuration: Double,
+        completion: @escaping (LyricsFetchResult) -> Void
+    ) {
+        var comps = URLComponents(string: "https://lrclib.net/api/get")!
+        var items = [URLQueryItem(name: "track_name", value: title)]
+        if !primaryArtist.isEmpty { items.append(URLQueryItem(name: "artist_name", value: primaryArtist)) }
+        if fallbackDuration > 1 { items.append(URLQueryItem(name: "duration", value: "\(Int(round(fallbackDuration)))")) }
+        comps.queryItems = items
+
+        guard let reqURL = comps.url else {
+            completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration, source: ""))
+            return
+        }
+        var req = URLRequest(url: reqURL, timeoutInterval: 7)
+        req.setValue("WindowBar/0.13 (macOS)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let data, let rec = try? JSONDecoder().decode(LRCLibRecord.self, from: data),
+               let res = self?.decodeAndSave(key: key, record: rec, fallbackDuration: fallbackDuration) {
+                completion(res)
+                return
+            }
+            let queries = Self.buildSearchQueries(title: title, artist: fullArtist)
             self?.searchFallback(
                 key: key,
-                title: cleanTitle.isEmpty ? title : cleanTitle,
-                artist: cleanArtist,
+                title: title,
+                fullArtist: fullArtist,
+                primaryArtist: primaryArtist,
                 queries: queries,
                 index: 0,
-                fallbackDuration: duration,
+                fallbackDuration: fallbackDuration,
                 completion: completion
             )
         }.resume()
@@ -212,16 +369,15 @@ private final class LyricsCacheStore {
 
     private static func buildSearchQueries(title: String, artist: String) -> [String] {
         var result: [String] = []
-        let primary = artist.isEmpty ? title : "\(title) \(artist)"
-        result.append(primary)
         let cleanT = cleanedTitle(title)
         let cleanA = primaryArtist(artist)
-        let cleaned = cleanA.isEmpty ? cleanT : "\(cleanT) \(cleanA)"
-        if !cleaned.isEmpty && cleaned.lowercased() != primary.lowercased() {
-            result.append(cleaned)
-        }
-        if !cleanT.isEmpty && !result.contains(where: { $0.caseInsensitiveCompare(cleanT) == .orderedSame }) {
-            result.append(cleanT)
+        let primary = cleanA.isEmpty ? cleanT : "\(cleanT) \(cleanA)"
+        if !primary.isEmpty { result.append(primary) }
+        if !artist.isEmpty && artist.lowercased() != cleanA.lowercased() {
+            let full = "\(cleanT) \(artist)"
+            if !result.contains(where: { $0.caseInsensitiveCompare(full) == .orderedSame }) {
+                result.append(full)
+            }
         }
         return result
     }
@@ -232,8 +388,8 @@ private final class LyricsCacheStore {
         if let synced = record.syncedLyrics, !synced.isEmpty {
             let parsed = LRCParser.parse(synced)
             if !parsed.isEmpty {
-                let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: bestDur))
-                save(key: key, raw: synced, result: res)
+                let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: bestDur), source: "LRCLib")
+                save(key: key, source: "LRCLib", raw: synced, result: res)
                 return res
             }
         }
@@ -244,34 +400,28 @@ private final class LyricsCacheStore {
                 .enumerated()
                 .map { LyricsLine(id: $0.offset, time: 0, text: $0.element) }
             if !lines.isEmpty {
-                let res = LyricsFetchResult(lines: lines, synced: false, duration: bestDur)
-                save(key: key, raw: plain, result: res)
+                let res = LyricsFetchResult(lines: lines, synced: false, duration: bestDur, source: "LRCLib")
+                save(key: key, source: "LRCLib", raw: plain, result: res)
                 return res
             }
         }
         return nil
     }
 
-    private static func scoreRecord(_ rec: LRCLibRecord, title: String, artist: String, fallbackDuration: Double) -> Int {
-        var score = 0
-        if !(rec.syncedLyrics ?? "").isEmpty { score += 100 }
-        else if !(rec.plainLyrics ?? "").isEmpty { score += 20 }
-        else { return -1000 }
+    private static func scoreRecord(_ rec: LRCLibRecord, title: String, fullArtist: String, primaryArtist: String, fallbackDuration: Double) -> Int? {
+        guard !(rec.syncedLyrics ?? "").isEmpty || !(rec.plainLyrics ?? "").isEmpty else { return nil }
+        guard QQMusicParser.titleMatches(target: title, candidate: rec.trackName ?? ""),
+              QQMusicParser.artistMatches(target: fullArtist, candidate: rec.artistName ?? "") else {
+            return nil
+        }
 
-        let targetT = title.lowercased()
+        var score = !(rec.syncedLyrics ?? "").isEmpty ? 100 : 20
         let recT = Self.cleanedTitle(rec.trackName ?? "").lowercased()
-        if !targetT.isEmpty && !recT.isEmpty {
-            if recT == targetT { score += 50 }
-            else if recT.contains(targetT) || targetT.contains(recT) { score += 25 }
-        }
-
-        let targetA = artist.lowercased()
+        if recT == title.lowercased() { score += 50 }
         let recA = (rec.artistName ?? "").lowercased()
-        if !targetA.isEmpty && !recA.isEmpty {
-            if recA == targetA { score += 40 }
-            else if recA.contains(targetA) || targetA.contains(recA) { score += 20 }
+        if !primaryArtist.isEmpty && (recA == primaryArtist.lowercased() || recA.contains(primaryArtist.lowercased())) {
+            score += 40
         }
-
         if fallbackDuration > 1, let dur = rec.duration, dur > 1 {
             let diff = abs(dur - fallbackDuration)
             if diff <= 3 { score += 30 }
@@ -284,61 +434,60 @@ private final class LyricsCacheStore {
     private func searchFallback(
         key: String,
         title: String,
-        artist: String,
+        fullArtist: String,
+        primaryArtist: String,
         queries: [String],
         index: Int,
         fallbackDuration: Double,
         completion: @escaping (LyricsFetchResult) -> Void
     ) {
         guard index < queries.count else {
-            fetchNetEaseFallback(key: key, title: title, artist: artist, fallbackDuration: fallbackDuration, completion: completion)
+            completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration, source: ""))
             return
         }
         var comps = URLComponents(string: "https://lrclib.net/api/search")!
         comps.queryItems = [URLQueryItem(name: "q", value: queries[index])]
         guard let url = comps.url else {
-            searchFallback(key: key, title: title, artist: artist, queries: queries, index: index + 1, fallbackDuration: fallbackDuration, completion: completion)
+            searchFallback(key: key, title: title, fullArtist: fullArtist, primaryArtist: primaryArtist, queries: queries, index: index + 1, fallbackDuration: fallbackDuration, completion: completion)
             return
         }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        var req = URLRequest(url: url, timeoutInterval: 7)
         req.setValue("WindowBar/0.13 (macOS)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             if let self, let data, let list = try? JSONDecoder().decode([LRCLibRecord].self, from: data), !list.isEmpty {
-                let ranked = list.sorted {
-                    Self.scoreRecord($0, title: title, artist: artist, fallbackDuration: fallbackDuration)
-                        > Self.scoreRecord($1, title: title, artist: artist, fallbackDuration: fallbackDuration)
-                }
-                for candidate in ranked {
+                let ranked = list.compactMap { rec -> (LRCLibRecord, Int)? in
+                    guard let s = Self.scoreRecord(rec, title: title, fullArtist: fullArtist, primaryArtist: primaryArtist, fallbackDuration: fallbackDuration) else { return nil }
+                    return (rec, s)
+                }.sorted { $0.1 > $1.1 }
+                for (candidate, _) in ranked {
                     if let res = self.decodeAndSave(key: key, record: candidate, fallbackDuration: fallbackDuration) {
                         completion(res)
                         return
                     }
                 }
             }
-            self?.searchFallback(key: key, title: title, artist: artist, queries: queries, index: index + 1, fallbackDuration: fallbackDuration, completion: completion)
+            self?.searchFallback(key: key, title: title, fullArtist: fullArtist, primaryArtist: primaryArtist, queries: queries, index: index + 1, fallbackDuration: fallbackDuration, completion: completion)
         }.resume()
     }
 
     private func fetchNetEaseFallback(
         key: String,
         title: String,
-        artist: String,
+        fullArtist: String,
+        primaryArtist: String,
         fallbackDuration: Double,
-        completion: @escaping (LyricsFetchResult) -> Void
+        completion: @escaping (LyricsFetchResult?) -> Void
     ) {
-        let query = artist.isEmpty ? title : "\(title) \(artist)"
+        let query = primaryArtist.isEmpty ? title : "\(title) \(primaryArtist)"
         var comps = URLComponents(string: "https://music.163.com/api/search/get")!
         comps.queryItems = [
             URLQueryItem(name: "s", value: query),
             URLQueryItem(name: "type", value: "1"),
-            URLQueryItem(name: "limit", value: "5")
+            URLQueryItem(name: "limit", value: "6")
         ]
-        guard let url = comps.url else {
-            completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration))
-            return
-        }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        guard let url = comps.url else { completion(nil); return }
+        var req = URLRequest(url: url, timeoutInterval: 7)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
 
@@ -346,23 +495,26 @@ private final class LyricsCacheStore {
             guard let self, let data,
                   let resp = try? JSONDecoder().decode(NetEaseSearchResponse.self, from: data),
                   let songs = resp.result?.songs, !songs.isEmpty else {
-                completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration))
+                completion(nil)
                 return
             }
-            let targetT = title.lowercased()
-            let targetA = artist.lowercased()
-            let best = songs.max { a, b in
-                func score(_ s: NetEaseSearchResponse.Result.Song) -> Int {
-                    var sc = 0
-                    let st = Self.cleanedTitle(s.name ?? "").lowercased()
-                    if st == targetT { sc += 40 }
-                    else if st.contains(targetT) || targetT.contains(st) { sc += 20 }
-                    let sa = (s.artists?.compactMap(\.name).joined(separator: " ") ?? "").lowercased()
-                    if !targetA.isEmpty && (sa.contains(targetA) || targetA.contains(sa)) { sc += 30 }
-                    return sc
+            let matched = songs.compactMap { s -> (NetEaseSearchResponse.Result.Song, Int)? in
+                let candTitle = s.name ?? ""
+                let candArtist = s.artists?.compactMap(\.name).joined(separator: " / ") ?? ""
+                guard QQMusicParser.titleMatches(target: title, candidate: candTitle),
+                      QQMusicParser.artistMatches(target: fullArtist, candidate: candArtist) else {
+                    return nil
                 }
-                return score(a) < score(b)
-            } ?? songs[0]
+                var sc = 50
+                if Self.cleanedTitle(candTitle).caseInsensitiveCompare(title) == .orderedSame { sc += 40 }
+                if !primaryArtist.isEmpty && candArtist.localizedCaseInsensitiveContains(primaryArtist) { sc += 30 }
+                return (s, sc)
+            }.max(by: { $0.1 < $1.1 })?.0
+
+            guard let best = matched else {
+                completion(nil)
+                return
+            }
 
             let songDuration = (best.duration ?? 0) / 1000.0
             let bestDur = songDuration > 1 ? songDuration : fallbackDuration
@@ -374,7 +526,7 @@ private final class LyricsCacheStore {
         key: String,
         songID: Int,
         fallbackDuration: Double,
-        completion: @escaping (LyricsFetchResult) -> Void
+        completion: @escaping (LyricsFetchResult?) -> Void
     ) {
         var comps = URLComponents(string: "https://music.163.com/api/song/lyric")!
         comps.queryItems = [
@@ -383,11 +535,8 @@ private final class LyricsCacheStore {
             URLQueryItem(name: "kv", value: "1"),
             URLQueryItem(name: "tv", value: "-1")
         ]
-        guard let url = comps.url else {
-            completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration))
-            return
-        }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        guard let url = comps.url else { completion(nil); return }
+        var req = URLRequest(url: url, timeoutInterval: 7)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
 
@@ -395,35 +544,25 @@ private final class LyricsCacheStore {
             guard let self, let data,
                   let resp = try? JSONDecoder().decode(NetEaseLyricResponse.self, from: data),
                   let raw = resp.lrc?.lyric, !raw.isEmpty else {
-                completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration))
+                completion(nil)
                 return
             }
             let parsed = LRCParser.parse(raw)
             if !parsed.isEmpty {
-                let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: fallbackDuration))
-                self.save(key: key, raw: raw, result: res)
+                let res = LyricsFetchResult(lines: parsed, synced: true, duration: Self.inferredDuration(from: parsed, fallback: fallbackDuration), source: "网易云")
+                self.save(key: key, source: "网易云", raw: raw, result: res)
                 completion(res)
                 return
             }
-            let plain = raw.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .enumerated()
-                .map { LyricsLine(id: $0.offset, time: 0, text: $0.element) }
-            if !plain.isEmpty {
-                let res = LyricsFetchResult(lines: plain, synced: false, duration: fallbackDuration)
-                self.save(key: key, raw: raw, result: res)
-                completion(res)
-                return
-            }
-            completion(LyricsFetchResult(lines: [], synced: false, duration: fallbackDuration))
+            completion(nil)
         }.resume()
     }
 
-    private func save(key: String, raw: String, result: LyricsFetchResult) {
+    private func save(key: String, source: String, raw: String, result: LyricsFetchResult) {
         memory[key] = result
         if let url = diskURL(for: key) {
-            try? raw.write(to: url, atomically: true, encoding: .utf8)
+            let payload = "#source:\(source)\n\(raw)"
+            try? payload.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 }
@@ -650,6 +789,8 @@ final class NowPlayingEngine: ObservableObject {
     @Published private(set) var lyrics: [LyricsLine] = []
     @Published private(set) var isSyncedLyrics: Bool = false
     @Published private(set) var isLoadingLyrics: Bool = false
+    @Published private(set) var lyricsSource: String = ""
+    @Published private(set) var lyricOffset: Double = 0
     @Published private(set) var activeLyricIndex: Int? = nil
     @Published private(set) var currentLyricLine: String = ""
     @Published private(set) var displayPosition: Double = 0
@@ -818,6 +959,8 @@ final class NowPlayingEngine: ObservableObject {
                 self.currentTrackKey = trackKey
                 self.lyrics = []
                 self.isSyncedLyrics = false
+                self.lyricsSource = ""
+                self.lyricOffset = 0
                 self.activeLyricIndex = nil
                 self.currentLyricLine = ""
                 self.estimatedDuration = 0
@@ -876,20 +1019,42 @@ final class NowPlayingEngine: ObservableObject {
         }
     }
 
-    private func loadLyrics(title: String, artist: String, duration: Double, expectedKey: String) {
+    private func loadLyrics(title: String, artist: String, duration: Double, expectedKey: String, forceRefresh: Bool = false) {
         isLoadingLyrics = true
-        LyricsCacheStore.shared.fetch(title: title, artist: artist, duration: duration) { [weak self] result in
+        LyricsCacheStore.shared.fetch(title: title, artist: artist, duration: duration, forceRefresh: forceRefresh) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.currentTrackKey == expectedKey else { return }
                 self.isLoadingLyrics = false
                 self.lyrics = result.lines
                 self.isSyncedLyrics = result.synced
+                self.lyricsSource = result.source
                 if self.state.duration <= 1 && result.duration > 1 {
                     self.estimatedDuration = result.duration
                 }
                 self.updateActiveLyric()
             }
         }
+    }
+
+    func reloadLyrics() {
+        guard !currentTrackKey.isEmpty else { return }
+        lyrics = []
+        isSyncedLyrics = false
+        lyricsSource = ""
+        activeLyricIndex = nil
+        currentLyricLine = ""
+        loadLyrics(title: state.title, artist: state.artist, duration: state.duration, expectedKey: currentTrackKey, forceRefresh: true)
+    }
+
+    func adjustLyricOffset(by delta: Double) {
+        let clamped = max(-15, min(15, lyricOffset + delta))
+        lyricOffset = (clamped * 10).rounded() / 10
+        updateActiveLyric()
+    }
+
+    func resetLyricOffset() {
+        lyricOffset = 0
+        updateActiveLyric()
     }
 
     private func interpolatedPosition() -> Double {
@@ -910,7 +1075,7 @@ final class NowPlayingEngine: ObservableObject {
             if !currentLyricLine.isEmpty { currentLyricLine = "" }
             return
         }
-        let idx = LRCParser.activeIndex(in: lyrics, at: pos)
+        let idx = LRCParser.activeIndex(in: lyrics, at: max(0, pos + lyricOffset))
         if activeLyricIndex != idx {
             activeLyricIndex = idx
         }
@@ -1494,17 +1659,72 @@ struct NowPlayingPopoverView: View {
             // Expandable Synced Lyrics View
             if showLyricsPanel {
                 VStack(spacing: 6) {
-                    HStack {
-                        Text(engine.isSyncedLyrics ? (engine.hasNativeProgress ? "同步歌词" : "同步歌词 · 点击校准") : "歌词")
-                            .font(.system(size: 10.5, weight: .semibold))
+                    HStack(spacing: 4) {
+                        let sourceTag = engine.lyricsSource.isEmpty ? "" : " · \(engine.lyricsSource)"
+                        Text(engine.isSyncedLyrics ? "同步歌词\(sourceTag)" : "歌词\(sourceTag)")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if engine.isSyncedLyrics {
+                            HStack(spacing: 2) {
+                                Button {
+                                    engine.adjustLyricOffset(by: -0.5)
+                                } label: {
+                                    Text("-0.5s")
+                                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1.5)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+                                }
+                                .buttonStyle(.plain)
+                                .help("歌词延后 0.5 秒")
+
+                                if abs(engine.lyricOffset) >= 0.05 {
+                                    Button {
+                                        engine.resetLyricOffset()
+                                    } label: {
+                                        Text(String(format: "%+.1fs", engine.lyricOffset))
+                                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                            .foregroundColor(Color.accentColor)
+                                            .padding(.horizontal, 3)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("点击归零偏移")
+                                }
+
+                                Button {
+                                    engine.adjustLyricOffset(by: 0.5)
+                                } label: {
+                                    Text("+0.5s")
+                                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1.5)
+                                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+                                }
+                                .buttonStyle(.plain)
+                                .help("歌词提前 0.5 秒")
+                            }
+                        }
+                        Button {
+                            engine.reloadLyrics()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .frame(width: 18, height: 18)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("重新匹配歌词")
                         PanelPillButton(
-                            title: engine.showLyricsInBar ? "任务栏歌词：开" : "任务栏歌词：关",
+                            title: engine.showLyricsInBar ? "栏词：开" : "栏词：关",
                             isActive: engine.showLyricsInBar,
                             tint: Color.accentColor,
                             fontSize: 9.5,
-                            horizontalPadding: 7,
+                            horizontalPadding: 6,
                             verticalPadding: 2
                         ) {
                             engine.showLyricsInBar.toggle()
@@ -1872,6 +2092,43 @@ enum QQMusicParser {
             options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : stripped
+    }
+
+    private static func normalizedMatchKey(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(
+            of: #"[^a-z0-9\u4e00-\u9fa5]"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    static func titleMatches(target: String, candidate: String) -> Bool {
+        let t = normalizedMatchKey(cleanedTrackTitle(target))
+        let c = normalizedMatchKey(cleanedTrackTitle(candidate))
+        guard !t.isEmpty, !c.isEmpty else { return false }
+        return t == c || c.contains(t) || t.contains(c)
+    }
+
+    /// Strict artist verification so title-only search results from unrelated artists are rejected.
+    static func artistMatches(target: String, candidate: String) -> Bool {
+        let targetTokens = target
+            .components(separatedBy: CharacterSet(charactersIn: "/、&,"))
+            .map { normalizedMatchKey($0) }
+            .filter { !$0.isEmpty }
+        guard !targetTokens.isEmpty else { return true }
+        let candTokens = candidate
+            .components(separatedBy: CharacterSet(charactersIn: "/、&,"))
+            .map { normalizedMatchKey($0) }
+            .filter { !$0.isEmpty }
+        guard !candTokens.isEmpty else { return false }
+        for t in targetTokens {
+            for c in candTokens {
+                if t == c || (min(t.count, c.count) >= 2 && (c.contains(t) || t.contains(c))) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Parses typical QQ Music window/bar strings such as:

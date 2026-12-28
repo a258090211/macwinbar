@@ -168,6 +168,12 @@ final class SystemTrayTests: XCTestCase {
             "Uptown Funk"
         )
 
+        XCTAssertTrue(QQMusicParser.artistMatches(target: "Alex G", candidate: "Alex G"))
+        XCTAssertTrue(QQMusicParser.artistMatches(target: "Dua Lipa / 华莎", candidate: "Dua Lipa"))
+        XCTAssertFalse(QQMusicParser.artistMatches(target: "Alex G", candidate: "Skrillex"))
+        XCTAssertTrue(QQMusicParser.titleMatches(target: "Happy（《神偷奶爸2》电影主题曲）", candidate: "Happy"))
+        XCTAssertFalse(QQMusicParser.titleMatches(target: "Butterflies", candidate: "Fireflies"))
+
         let pair1 = QQMusicParser.parseTimePair(from: ["晴天", "01:23 / 04:29"])
         XCTAssertEqual(pair1?.position, 83)
         XCTAssertEqual(pair1?.duration, 269)
