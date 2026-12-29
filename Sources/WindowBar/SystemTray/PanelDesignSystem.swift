@@ -71,7 +71,7 @@ enum PanelPalette {
         let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         return dark
             ? NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0)  // #4ADE80
-            : NSColor(srgbRed: 0.12, green: 0.66, blue: 0.35, alpha: 1.0)  // #1FA958
+            : NSColor(srgbRed: 0.07, green: 0.54, blue: 0.28, alpha: 1.0)  // #128A47 crisp emerald on light glass
     }
     static let nsCyan = NSColor(name: nil) { appearance in
         let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -200,12 +200,12 @@ struct PanelCardSurfaceModifier: ViewModifier {
         switch mode {
         case .glass:
             return dark
-                ? Color.white.opacity(isHovered ? 0.11 : 0.068)
-                : Color.white.opacity(isHovered ? 0.44 : 0.30)
+                ? Color.white.opacity(isHovered ? 0.12 : 0.078)
+                : Color.white.opacity(isHovered ? 0.86 : 0.74)
         case .material:
             return dark
-                ? Color.white.opacity(isHovered ? 0.10 : 0.06)
-                : Color.black.opacity(isHovered ? 0.075 : 0.045)
+                ? Color.white.opacity(isHovered ? 0.11 : 0.068)
+                : Color.white.opacity(isHovered ? 0.78 : 0.64)
         case .solid:
             if dark {
                 return isHovered
@@ -230,8 +230,8 @@ struct PanelCardSurfaceModifier: ViewModifier {
         switch mode {
         case .glass:
             return dark
-                ? Color.white.opacity(isHovered ? 0.16 : 0.095)
-                : Color.white.opacity(isHovered ? 0.65 : 0.48)
+                ? Color.white.opacity(isHovered ? 0.18 : 0.11)
+                : Color.black.opacity(isHovered ? 0.11 : 0.07)
         case .material:
             return Color.primary.opacity(isHovered ? 0.13 : 0.08)
         case .solid:
@@ -548,16 +548,16 @@ struct PanelPillButton: View {
             .padding(.vertical, verticalPadding)
             .background(
                 RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
-                    .fill(isActive ? activeFill : Color.primary.opacity(dark ? 0.08 : 0.055))
+                    .fill(isActive ? activeFill : (dark ? Color.white.opacity(0.08) : Color.white.opacity(0.58)))
             )
             .overlay {
-                if isActive {
-                    RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
-                        .strokeBorder(
-                            (tint ?? PanelPalette.ink).opacity(dark ? 0.38 : 0.26),
-                            lineWidth: 0.75
-                        )
-                }
+                RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
+                    .strokeBorder(
+                        isActive
+                            ? (tint ?? PanelPalette.ink).opacity(dark ? 0.40 : 0.30)
+                            : (dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)),
+                        lineWidth: 0.75
+                    )
             }
             .foregroundColor(isActive ? activeForeground : .secondary)
         }
@@ -757,10 +757,14 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(PanelPalette.ink.opacity(dark ? 0.24 : 0.14))
+                                .fill(dark ? PanelPalette.ink.opacity(0.24) : Color.white.opacity(0.92))
+                                .shadow(color: dark ? .clear : Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(PanelPalette.ink.opacity(dark ? 0.42 : 0.28), lineWidth: 0.75)
+                                        .strokeBorder(
+                                            dark ? PanelPalette.ink.opacity(0.42) : Color.black.opacity(0.06),
+                                            lineWidth: 0.75
+                                        )
                                 }
                                 .matchedGeometryEffect(id: "primaryTabPill", in: tabNamespace)
                         } else if isHover {

@@ -99,6 +99,7 @@ final class GlassPopoverPanel: NSPanel {
     private let childVC: NSViewController
     private let rootView = NSView()
     private let visualEffectView = NSVisualEffectView()
+    private let veilView = GlassBackdropVeilView()
     private let contentHost = NSView()
     private var rimView: GlassRimOverlayView?
     private weak var hostPanel: TaskbarPanel?
@@ -170,6 +171,10 @@ final class GlassPopoverPanel: NSPanel {
         visualEffectView.wantsLayer = true
         rootView.addSubview(visualEffectView)
 
+        veilView.frame = bounds
+        veilView.autoresizingMask = [.width, .height]
+        rootView.addSubview(veilView)
+
         contentHost.frame = bounds
         contentHost.autoresizingMask = [.width, .height]
         contentHost.wantsLayer = true
@@ -194,7 +199,15 @@ final class GlassPopoverPanel: NSPanel {
         let settings = GlassMaterialSettings.shared
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         appearance = settings.appearanceMode.nsAppearance
-        visualEffectView.material = settings.effectiveVisualEffectMaterial
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        // In Light mode, `.hudWindow` dims dark backdrops into muddy gray; `.popover` keeps light vibrancy crisp.
+        if !reduceTransparency && !isDark && settings.level >= 4 {
+            visualEffectView.material = .popover
+        } else {
+            visualEffectView.material = settings.effectiveVisualEffectMaterial
+        }
+        veilView.level = reduceTransparency ? 0 : settings.level
+        veilView.needsDisplay = true
         rimView?.isLiquidGlass = (!reduceTransparency && settings.level >= 4)
         rimView?.isSolid = (reduceTransparency || settings.level <= 0)
         rimView?.needsDisplay = true
@@ -304,6 +317,7 @@ final class GlassPopoverPanel: NSPanel {
         let bounds = NSRect(origin: .zero, size: size)
         rootView.frame = bounds
         visualEffectView.frame = bounds
+        veilView.frame = bounds
         contentHost.frame = bounds
         childVC.view.frame = bounds
         rimView?.frame = bounds
@@ -376,6 +390,43 @@ final class GlassPopoverPanel: NSPanel {
             NotificationCenter.default.removeObserver(obs)
             resignObserver = nil
         }
+    }
+}
+
+/// Adaptive optical luminance veil that prevents light glass from turning muddy gray over dark windows
+/// and keeps dark glass deep and crisp over bright backgrounds.
+private final class GlassBackdropVeilView: NSView {
+    var level: Int = 5
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let clamped = max(0, min(5, level))
+        let fill: NSColor
+        if isDark {
+            let alphas: [CGFloat] = [0.96, 0.84, 0.74, 0.64, 0.56, 0.46]
+            fill = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: alphas[clamped])
+        } else {
+            let alphas: [CGFloat] = [0.98, 0.90, 0.84, 0.78, 0.70, 0.62]
+            fill = NSColor(srgbRed: 0.955, green: 0.965, blue: 0.985, alpha: alphas[clamped])
+        }
+        fill.setFill()
+        bounds.fill()
     }
 }
 
