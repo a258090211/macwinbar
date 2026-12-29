@@ -126,6 +126,7 @@ final class ThemeMattePlateView: NSView {
         ) { [weak self] _ in
             guard let self else { return }
             self.cornerRadius = ThemeManager.shared.palette.barRadius
+            self.syncWindowAppearance()
         }
     }
 
@@ -135,8 +136,25 @@ final class ThemeMattePlateView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncWindowAppearance()
+    }
+
+    private func syncWindowAppearance() {
+        let appAppearance = ThemeManager.shared.themeID.nsAppearance
+        appearance = appAppearance
+        window?.appearance = appAppearance
+        func markDirty(_ view: NSView) {
+            view.needsDisplay = true
+            for sub in view.subviews { markDirty(sub) }
+        }
+        markDirty(self)
+    }
+
     private func applyLayerStyle() {
         let p = ThemeManager.shared.palette
+        appearance = p.id.nsAppearance
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.cornerRadius = cornerRadius

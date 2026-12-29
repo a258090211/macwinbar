@@ -184,14 +184,22 @@ final class BarButton: NSButton {
             if oldValue.aiActivity != item.aiActivity || oldValue.badge != item.badge || oldValue.isFolder != item.isFolder || oldValue.iconOnly != item.iconOnly {
                 updateAIPulseLayer()
             }
+            if item.id == .nowPlaying && (oldValue.traySubtitle != item.traySubtitle || oldValue.active != item.active) {
+                syncLyricMarquee()
+            }
             needsDisplay = true
         }
     }
-    var compact = false { didSet { if compact != oldValue { updateAIPulseLayer(); needsDisplay = true } } }
+    var compact = false { didSet { if compact != oldValue { updateAIPulseLayer(); syncLyricMarquee(); needsDisplay = true } } }
     var preview: [NSImage] = [] { didSet { if oldValue != preview { updateAIPulseLayer(); needsDisplay = true } } }
     var hovering = false { didSet { if oldValue != hovering { updateAIPulseLayer(); needsDisplay = true } } }
     private var aiPulseHalo: CALayer?
     private var aiPulseCore: CALayer?
+    private var marqueeTimer: Timer?
+    private var marqueeText: String = ""
+    private var marqueeOverflow: CGFloat = 0
+    private var marqueeOffset: CGFloat = 0
+    private var marqueeStartTime: CFTimeInterval = 0
     private var tracking: NSTrackingArea?
     private var start: CGPoint?
     private var ungroupPressed: BarItem.ID?
@@ -229,6 +237,94 @@ final class BarButton: NSButton {
     override func layout() {
         super.layout()
         layoutAIPulseLayer()
+        if item.id == .nowPlaying { syncLyricMarquee() }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            stopLyricMarquee()
+        } else if item.id == .nowPlaying {
+            DispatchQueue.main.async { [weak self] in self?.syncLyricMarquee() }
+        }
+    }
+
+    deinit {
+        marqueeTimer?.invalidate()
+    }
+
+    private func stopLyricMarquee() {
+        marqueeTimer?.invalidate()
+        marqueeTimer = nil
+        marqueeOffset = 0
+    }
+
+    private func syncLyricMarquee() {
+        guard item.id == .nowPlaying,
+              item.active,
+              window != nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let sub = item.traySubtitle, !sub.isEmpty,
+              bounds.width > 44 else {
+            marqueeText = item.traySubtitle ?? ""
+            marqueeOverflow = 0
+            stopLyricMarquee()
+            return
+        }
+
+        let artSize: CGFloat = compact ? 20 : 24
+        let textX = 6 + artSize + 7
+        let textW = max(1, bounds.width - textX - 6)
+        let subFont = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .medium)
+        let fullW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width)
+        let overflow = fullW - textW
+
+        guard overflow > 2 else {
+            marqueeText = sub
+            marqueeOverflow = 0
+            stopLyricMarquee()
+            return
+        }
+
+        if marqueeText != sub {
+            marqueeText = sub
+            marqueeOffset = 0
+            marqueeStartTime = CACurrentMediaTime()
+        }
+        marqueeOverflow = overflow + 6
+
+        if marqueeTimer == nil {
+            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                self?.tickLyricMarquee()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            marqueeTimer = timer
+        }
+    }
+
+    private func tickLyricMarquee() {
+        guard item.id == .nowPlaying, item.active, window != nil, marqueeOverflow > 0 else {
+            stopLyricMarquee()
+            return
+        }
+        let speed: Double = 34.0
+        let leadPause: Double = 0.65
+        let endPause: Double = 1.10
+        let travel = Double(marqueeOverflow) / speed
+        let cycle = leadPause + travel + endPause
+        let elapsed = (CACurrentMediaTime() - marqueeStartTime).truncatingRemainder(dividingBy: cycle)
+        let nextOffset: CGFloat
+        if elapsed <= leadPause {
+            nextOffset = 0
+        } else if elapsed <= leadPause + travel {
+            nextOffset = CGFloat((elapsed - leadPause) * speed)
+        } else {
+            nextOffset = marqueeOverflow
+        }
+        if abs(nextOffset - marqueeOffset) >= 0.25 {
+            marqueeOffset = nextOffset
+            needsDisplay = true
+        }
     }
 
     private func updateGroupAction() {
@@ -823,10 +919,26 @@ final class BarButton: NSButton {
             text(item.title, NSRect(x: textX, y: topY, width: textW, height: topH),
                  titleFont, .labelColor)
             let subColor: NSColor = (item.trayAccentPositive && item.active)
-                ? PanelPalette.nsInk.withAlphaComponent(0.84)
+                ? PanelPalette.nsInk.withAlphaComponent(0.90)
                 : .secondaryLabelColor
-            text(sub, NSRect(x: textX, y: botY, width: textW, height: botH),
-                 subFont, subColor)
+            let subRect = NSRect(x: textX, y: botY, width: textW, height: botH)
+            if marqueeOverflow > 0 && marqueeText == sub {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: subRect).addClip()
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: subFont,
+                    .foregroundColor: subColor
+                ]
+                let size = (sub as NSString).size(withAttributes: attrs)
+                let drawY = subRect.minY + (subRect.height - size.height) / 2
+                (sub as NSString).draw(
+                    at: NSPoint(x: subRect.minX - marqueeOffset, y: drawY),
+                    withAttributes: attrs
+                )
+                NSGraphicsContext.restoreGraphicsState()
+            } else {
+                text(sub, subRect, subFont, subColor)
+            }
         } else {
             let titleRect = NSRect(x: textX, y: 0, width: textW, height: bounds.height)
             text(item.title, titleRect, .systemFont(ofSize: compact ? 10.5 : 11.5, weight: .medium), .labelColor)
@@ -1181,8 +1293,21 @@ final class BarButton: NSButton {
     }
 
     private func drawMiniBattery(percent: Int, charging: Bool, external: Bool, lowPower: Bool, in rect: NSRect) {
-        let bodyRect = NSRect(x: floor(rect.minX), y: floor(rect.midY - 5.25), width: 19.5, height: 10.5)
-        let strokeColor = NSColor.labelColor.withAlphaComponent(0.50)
+        let bodyRect = NSRect(x: floor(rect.minX), y: floor(rect.midY - 5.5), width: 20.0, height: 11.0)
+        let isLowCritical = !charging && !external && percent <= 20
+        let strokeColor: NSColor
+        if charging {
+            strokeColor = PanelPalette.nsSageGreen.withAlphaComponent(0.75)
+        } else if external {
+            strokeColor = (percent >= 99 ? PanelPalette.nsSageGreen : PanelPalette.nsCyan).withAlphaComponent(0.75)
+        } else if isLowCritical {
+            strokeColor = PanelPalette.nsSoftRed.withAlphaComponent(0.85)
+        } else if lowPower {
+            strokeColor = PanelPalette.nsWarmAmber.withAlphaComponent(0.75)
+        } else {
+            strokeColor = NSColor.labelColor.withAlphaComponent(0.52)
+        }
+
         let shell = NSBezierPath(roundedRect: bodyRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.8, yRadius: 2.8)
         shell.lineWidth = 1.0
         strokeColor.setStroke()
@@ -1197,17 +1322,31 @@ final class BarButton: NSButton {
         let fillColor: NSColor
         if charging {
             fillColor = PanelPalette.nsSageGreen
+        } else if external {
+            fillColor = percent >= 99 ? PanelPalette.nsSageGreen : PanelPalette.nsCyan
         } else if lowPower {
             fillColor = PanelPalette.nsWarmAmber
-        } else if percent <= 20 && !external {
+        } else if isLowCritical {
             fillColor = PanelPalette.nsSoftRed
         } else {
             fillColor = NSColor.labelColor.withAlphaComponent(0.84)
         }
         fill(NSRect(x: inner.minX, y: inner.minY, width: fillW, height: inner.height), 1.3, fillColor)
 
-        if charging {
-            symbol("bolt.fill", bodyRect, PanelPalette.nsInkContrast, 7.2)
+        if charging || external {
+            // Subtle matte badge behind the glyph so ⚡ / 🔌 remains razor-sharp across partial charge levels
+            let badgeW: CGFloat = charging ? 7.5 : 9.0
+            let badgeH: CGFloat = 8.5
+            let badgeRect = NSRect(
+                x: floor(bodyRect.midX - badgeW / 2),
+                y: floor(bodyRect.midY - badgeH / 2),
+                width: badgeW,
+                height: badgeH
+            )
+            fill(badgeRect, badgeH / 2, ThemeManager.shared.palette.nsBase.withAlphaComponent(0.82))
+            let glyphName = charging ? "bolt.fill" : "powerplug.fill"
+            let glyphColor = charging ? PanelPalette.nsSageGreen : (percent >= 99 ? PanelPalette.nsSageGreen : PanelPalette.nsCyan)
+            symbol(glyphName, bodyRect, glyphColor, charging ? 7.6 : 6.8)
         }
     }
 

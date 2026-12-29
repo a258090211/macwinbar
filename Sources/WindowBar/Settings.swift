@@ -95,6 +95,7 @@ final class SettingsWindow: NSWindow {
     let model = SettingsModel()
     var refresh: () -> Void = {}
     private var suppressNextBecomeKeyRefresh = false
+    private var themeObserver: NSObjectProtocol?
 
     init() {
         super.init(contentRect: CGRect(x: 0, y: 0, width: 716, height: 536),
@@ -105,10 +106,22 @@ final class SettingsWindow: NSWindow {
         titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
         isMovableByWindowBackground = true
+        appearance = ThemeManager.shared.themeID.nsAppearance
         contentView = NSHostingView(rootView: SettingsView(model: model))
         minSize = NSSize(width: 660, height: 420)
         setFrameAutosaveName("WindowBarSettings")
         if !setFrameUsingName("WindowBarSettings") { center() }
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.appearance = ThemeManager.shared.themeID.nsAppearance
+        }
+    }
+
+    deinit {
+        if let obs = themeObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
     func show(page: SettingsPage? = nil) {

@@ -2251,8 +2251,21 @@ private extension AppDelegate {
             isLowPower: store.isLowPowerMode
         )
         let memText = String(format: "%.1f/%.0fG", snap.memoryUsedGB, snap.memoryTotalGB)
+        let batHelp: String = {
+            guard let bat = snap.batteryPercent else { return "" }
+            let state: String
+            if snap.batteryIsCharging {
+                state = "正在充电"
+            } else if snap.batteryExternalConnected {
+                state = snap.batteryFullyCharged ? "已充满 · 使用电源" : "使用电源"
+            } else {
+                state = store.isLowPowerMode ? "使用电池 · 低电量模式" : "使用电池"
+            }
+            return " · 电池 \(bat)%（\(state)）"
+        }()
         let help = "系统监控 · CPU \(snap.cpuPercent)% · 内存 \(memText)" +
             (snap.temperatureCelsius.map { " · 温度 \(Int($0.rounded()))°C" } ?? "") +
+            batHelp +
             "\n点击打开独立监控浮窗（可在浮窗内自定义显示项与双行/单行）"
         let item = BarItem(
             id: .systemMonitor,
