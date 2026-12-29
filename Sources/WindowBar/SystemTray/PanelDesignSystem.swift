@@ -36,18 +36,82 @@ extension View {
 /// Desaturated, cohesive macOS glass palette inspired by Status Trio:
 /// 90% monochrome translucent glass + muted semantic accents only where meaning demands it.
 enum PanelPalette {
-    /// Muted sage green (CPU ring / charging / healthy)
-    static let sageGreen = Color(red: 0.51, green: 0.72, blue: 0.34)
-    /// Muted steel blue (GPU ring)
-    static let steelBlue = Color(red: 0.36, green: 0.64, blue: 0.85)
-    /// Muted warm amber (RAM ring / mild warning)
-    static let warmAmber = Color(red: 0.83, green: 0.66, blue: 0.31)
-    /// Muted neutral silver (SSD ring)
-    static let neutralSilver = Color(red: 0.66, green: 0.68, blue: 0.72)
-    /// System theme accent color for active tiles, pills, and highlights
-    static let activeAccent: Color = .accentColor
-    /// Soft coral red for critical load / low battery
-    static let softRed = Color(red: 0.86, green: 0.36, blue: 0.34)
+    /// Luminous emerald-sage (CPU / charging / healthy)
+    static let sageGreen = Color(nsColor: nsSageGreen)
+    /// Luminous glacial cyan (MEM / GPU / data)
+    static let steelBlue = Color(nsColor: nsCyan)
+    /// Refined warm amber (warning / manual fan / disk)
+    static let warmAmber = Color(nsColor: nsWarmAmber)
+    /// Clean cool silver-slate (neutral hardware track)
+    static let neutralSilver = Color(red: 0.62, green: 0.68, blue: 0.76)
+    /// Crisp coral red for critical load / low battery
+    static let softRed = Color(nsColor: nsSoftRed)
+
+    /// Brand primary foreground/stroke accent (Glacial Cyan-Blue, independent of macOS theme color)
+    static let nsInk = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.30, green: 0.76, blue: 1.00, alpha: 1.0)  // #4CC2FF luminous glacial cyan
+            : NSColor(srgbRed: 0.055, green: 0.47, blue: 0.835, alpha: 1.0) // #0E78D5 crisp cerulean
+    }
+
+    /// Brand solid-fill surface (slightly deeper in dark mode so pure white text pops cleanly)
+    static let nsInkFill = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.14, green: 0.55, blue: 0.94, alpha: 1.0)  // #248CF0
+            : NSColor(srgbRed: 0.055, green: 0.47, blue: 0.835, alpha: 1.0) // #0E78D5
+    }
+
+    /// Crisp white foreground drawn on top of solid `ink` / `inkFill` pills & circles
+    static let nsInkContrast = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+
+    /// Curated adaptive instrument colors for taskbar hardware gauges
+    static let nsSageGreen = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0)  // #4ADE80
+            : NSColor(srgbRed: 0.12, green: 0.66, blue: 0.35, alpha: 1.0)  // #1FA958
+    }
+    static let nsCyan = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)  // #38BDF8
+            : NSColor(srgbRed: 0.05, green: 0.53, blue: 0.83, alpha: 1.0)  // #0D87D4
+    }
+    static let nsTeal = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.18, green: 0.83, blue: 0.75, alpha: 1.0)  // #2DD4BF
+            : NSColor(srgbRed: 0.05, green: 0.58, blue: 0.53, alpha: 1.0)  // #0D9488
+    }
+    static let nsViolet = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.65, green: 0.55, blue: 0.98, alpha: 1.0)  // #A78BFA
+            : NSColor(srgbRed: 0.49, green: 0.23, blue: 0.93, alpha: 1.0)  // #7C3AED
+    }
+    static let nsWarmAmber = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.98, green: 0.75, blue: 0.14, alpha: 1.0)  // #FBBF24
+            : NSColor(srgbRed: 0.85, green: 0.47, blue: 0.02, alpha: 1.0)  // #D97706
+    }
+    static let nsSoftRed = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark
+            ? NSColor(srgbRed: 0.96, green: 0.36, blue: 0.40, alpha: 1.0)  // #F55C66
+            : NSColor(srgbRed: 0.86, green: 0.21, blue: 0.27, alpha: 1.0)  // #DC3545
+    }
+
+    /// Primary WindowBar brand accent (never uses macOS system theme color)
+    static let ink = Color(nsColor: nsInk)
+    /// Solid fill variant of brand accent (for pills, circles, badges with white text)
+    static let inkFill = Color(nsColor: nsInkFill)
+    /// High-contrast white foreground on solid `ink` / `inkFill` fills
+    static let inkContrast = Color(nsColor: nsInkContrast)
+    /// Unified brand active accent token
+    static let activeAccent: Color = ink
 }
 
 // MARK: - Panel Card Surface Strategy
@@ -461,16 +525,12 @@ struct PanelPillButton: View {
     var body: some View {
         let dark = (scheme == .dark)
         let activeFill: Color = {
-            if let tint {
-                return tint.opacity(dark ? 0.28 : 0.18)
-            }
-            return dark ? Color.white.opacity(0.20) : Color.black.opacity(0.11)
+            let effectiveTint = tint ?? PanelPalette.ink
+            return effectiveTint.opacity(dark ? 0.24 : 0.14)
         }()
         let activeForeground: Color = {
-            if let tint {
-                return dark ? Color.white : tint
-            }
-            return .primary
+            let effectiveTint = tint ?? PanelPalette.ink
+            return dark ? Color.white : effectiveTint
         }()
 
         Button(action: action) {
@@ -494,7 +554,7 @@ struct PanelPillButton: View {
                 if isActive {
                     RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
                         .strokeBorder(
-                            tint?.opacity(0.36) ?? Color.primary.opacity(0.14),
+                            (tint ?? PanelPalette.ink).opacity(dark ? 0.38 : 0.26),
                             lineWidth: 0.75
                         )
                 }
@@ -615,20 +675,17 @@ struct PanelQuickActionTile: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let dark = (scheme == .dark)
-        let activeIconColor: Color = useNeutralActive
-            ? (dark ? .white : .primary)
-            : (dark ? .white : Color.accentColor)
+        let activeIconColor: Color = PanelPalette.ink
 
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(isActive ? activeIconColor : .primary.opacity(0.78))
+                    .foregroundColor(isActive ? activeIconColor : .primary.opacity(0.74))
                     .frame(height: 18)
 
                 Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
                     .foregroundColor(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -643,7 +700,7 @@ struct PanelQuickActionTile: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 4)
             .panelCardSurface(
-                tint: useNeutralActive ? .clear : Color.accentColor,
+                tint: useNeutralActive ? .clear : PanelPalette.ink,
                 isActive: isActive && !useNeutralActive,
                 isNeutralActive: isActive && useNeutralActive,
                 cornerRadius: PanelMetrics.tileCorner
@@ -692,7 +749,7 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
                     }
                     .foregroundColor(
                         isSelected
-                            ? (dark ? .white : Color.accentColor)
+                            ? PanelPalette.ink
                             : (isHover ? .primary : .secondary)
                     )
                     .frame(maxWidth: .infinity)
@@ -700,10 +757,10 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.accentColor.opacity(dark ? 0.30 : 0.16))
+                                .fill(PanelPalette.ink.opacity(dark ? 0.24 : 0.14))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(Color.accentColor.opacity(dark ? 0.45 : 0.30), lineWidth: 0.75)
+                                        .strokeBorder(PanelPalette.ink.opacity(dark ? 0.42 : 0.28), lineWidth: 0.75)
                                 }
                                 .matchedGeometryEffect(id: "primaryTabPill", in: tabNamespace)
                         } else if isHover {
@@ -768,7 +825,7 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
                                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                 .foregroundColor(
                                     isSelected
-                                        ? (dark ? .white : Color.accentColor)
+                                        ? PanelPalette.ink
                                         : (isHover ? .primary : .secondary)
                                 )
                                 .lineLimit(1)
@@ -777,7 +834,7 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
                                 Color.clear.frame(height: 2)
                                 if isSelected {
                                     Capsule(style: .continuous)
-                                        .fill(Color.accentColor)
+                                        .fill(PanelPalette.ink)
                                         .frame(width: 22, height: 2)
                                         .matchedGeometryEffect(id: "secondaryUnderline", in: underlineNamespace)
                                 }

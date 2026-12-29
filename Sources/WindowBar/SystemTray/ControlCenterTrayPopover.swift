@@ -260,7 +260,7 @@ struct ControlCenterView: View {
                     } label: {
                         Image(systemName: "slider.vertical.3")
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(showAppVolumeMixer ? Color.accentColor : .secondary)
+                            .foregroundColor(showAppVolumeMixer ? PanelPalette.ink : .secondary)
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.panelHover(cornerRadius: 5, washInset: 1))
@@ -374,7 +374,7 @@ struct ControlCenterView: View {
                             PanelPillButton(
                                 title: src.shortBadge,
                                 isActive: src.isSelected,
-                                tint: Color.accentColor,
+                                tint: nil,
                                 fontSize: 10,
                                 horizontalPadding: 7,
                                 verticalPadding: 2.5
@@ -492,7 +492,7 @@ struct ControlCenterView: View {
                         PanelPillButton(
                             title: item.0,
                             isActive: model.isCaffeinateOn && model.caffeinateLabel == item.0,
-                            tint: Color.accentColor,
+                            tint: nil,
                             fontSize: 10,
                             horizontalPadding: 7,
                             verticalPadding: 2.5
@@ -534,7 +534,7 @@ struct ControlCenterView: View {
                                 } label: {
                                     Image(systemName: entry.edrBoost > 1.02 ? "sun.max.trianglebadge.exclamationmark.fill" : "sun.max.trianglebadge.exclamationmark")
                                         .font(.system(size: 11))
-                                        .foregroundColor(entry.edrBoost > 1.02 ? Color.accentColor : .secondary)
+                                        .foregroundColor(entry.edrBoost > 1.02 ? PanelPalette.ink : .secondary)
                                         .frame(width: 18, height: 18)
                                 }
                                 .buttonStyle(.panelHover(cornerRadius: 5, washInset: 1))
@@ -574,7 +574,7 @@ struct ControlCenterView: View {
                                 } label: {
                                     Image(systemName: "gearshape")
                                         .font(.system(size: 11))
-                                        .foregroundColor(showDisplayAdvancedDrawer ? Color.accentColor : .secondary)
+                                        .foregroundColor(showDisplayAdvancedDrawer ? PanelPalette.ink : .secondary)
                                         .frame(width: 18, height: 18)
                                 }
                                 .buttonStyle(.panelHover(cornerRadius: 5, washInset: 1))
@@ -611,7 +611,7 @@ struct ControlCenterView: View {
                             HStack(spacing: 7) {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 10.5))
-                                    .foregroundColor(Color.accentColor)
+                                    .foregroundColor(PanelPalette.ink)
                                     .frame(width: 14)
 
                                 PanelCapsuleSlider(
@@ -624,13 +624,13 @@ struct ControlCenterView: View {
                                     ),
                                     range: 1.0...max(1.2, entry.maxEDRHeadroom),
                                     variant: .slim,
-                                    tint: Color.accentColor
+                                    tint: nil
                                 )
 
                                 Text("\(Int((entry.edrBoost * 100).rounded()))%")
                                     .font(.system(size: 10, weight: .medium, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(Color.accentColor)
+                                    .foregroundColor(PanelPalette.ink)
                                     .frame(minWidth: 34, alignment: .trailing)
                             }
                         }
@@ -717,7 +717,7 @@ struct ControlCenterView: View {
                                 PanelPillButton(
                                     title: hasOverride ? "还原HiDPI" : "注入HiDPI",
                                     isActive: true,
-                                    tint: hasOverride ? PanelPalette.warmAmber : Color.accentColor,
+                                    tint: hasOverride ? PanelPalette.warmAmber : nil,
                                     fontSize: 9.5,
                                     horizontalPadding: 6,
                                     verticalPadding: 2
@@ -840,11 +840,11 @@ struct ControlCenterView: View {
             Button(action: onToggle) {
                 ZStack {
                     Circle()
-                        .fill(isActive ? Color.accentColor : Color.primary.opacity(0.10))
+                        .fill(isActive ? PanelPalette.ink : Color.primary.opacity(0.10))
                         .frame(width: 28, height: 28)
                     Image(systemName: icon)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(isActive ? .white : .secondary)
+                        .foregroundColor(isActive ? PanelPalette.inkContrast : .secondary)
                 }
             }
             .buttonStyle(.plain)
@@ -883,11 +883,11 @@ struct ControlCenterView: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(proxy.isProxyActive ? Color.accentColor : Color.primary.opacity(0.10))
+                        .fill(proxy.isProxyActive ? PanelPalette.ink : Color.primary.opacity(0.10))
                         .frame(width: 28, height: 28)
                     Image(systemName: proxy.isProxyActive ? "network.badge.shield.half.filled" : "network")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(proxy.isProxyActive ? .white : .secondary)
+                        .foregroundColor(proxy.isProxyActive ? PanelPalette.inkContrast : .secondary)
                 }
             }
             .buttonStyle(.plain)
@@ -911,7 +911,7 @@ struct ControlCenterView: View {
                             PanelPillButton(
                                 title: m.label,
                                 isActive: proxy.mode == m,
-                                tint: Color.accentColor,
+                                tint: nil,
                                 fontSize: 9.5,
                                 horizontalPadding: 5.5,
                                 verticalPadding: 2
@@ -947,7 +947,7 @@ struct ControlCenterView: View {
                 HStack(spacing: 8) {
                     Image(systemName: wifi.isPoweredOn ? "wifi" : "wifi.slash")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(wifi.isPoweredOn ? Color.accentColor : .secondary)
+                        .foregroundColor(wifi.isPoweredOn ? PanelPalette.ink : .secondary)
                     Text("Wi-Fi")
                         .font(.system(size: 12.5, weight: .semibold))
                     if let ssid = wifi.currentSSID, wifi.isPoweredOn {
@@ -986,7 +986,7 @@ struct ControlCenterView: View {
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                         Spacer()
-                        PanelPillButton(title: "授权", isActive: true, tint: Color.accentColor, fontSize: 10) {
+                        PanelPillButton(title: "授权", isActive: true, tint: nil, fontSize: 10) {
                             wifi.requestLocationPermission()
                         }
                     }
@@ -1002,7 +1002,7 @@ struct ControlCenterView: View {
                             SecureField("Wi-Fi 密码", text: $wifiPasswordInput)
                                 .textFieldStyle(.roundedBorder)
                                 .controlSize(.small)
-                            PanelPillButton(title: "连接", isActive: true, tint: Color.accentColor, fontSize: 10.5) {
+                            PanelPillButton(title: "连接", isActive: true, tint: nil, fontSize: 10.5) {
                                 let pwd = wifiPasswordInput
                                 passwordTargetSSID = nil
                                 wifiPasswordInput = ""
@@ -1045,7 +1045,7 @@ struct ControlCenterView: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: net.isCurrent ? "checkmark.circle.fill" : "wifi")
                                             .font(.system(size: 11.5))
-                                            .foregroundColor(net.isCurrent ? Color.accentColor : .secondary)
+                                            .foregroundColor(net.isCurrent ? PanelPalette.ink : .secondary)
                                             .frame(width: 16)
                                         Text(net.ssid)
                                             .font(.system(size: 11.5, weight: net.isCurrent ? .semibold : .regular))
@@ -1082,7 +1082,7 @@ struct ControlCenterView: View {
                 HStack(spacing: 8) {
                     Image(systemName: bluetooth.isPoweredOn ? "dot.radiowaves.left.and.right" : "bolt.slash")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(bluetooth.isPoweredOn ? Color.accentColor : .secondary)
+                        .foregroundColor(bluetooth.isPoweredOn ? PanelPalette.ink : .secondary)
                     Text("蓝牙")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
@@ -1126,7 +1126,7 @@ struct ControlCenterView: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: dev.symbolName)
                                             .font(.system(size: 12))
-                                            .foregroundColor(dev.isConnected ? Color.accentColor : .secondary)
+                                            .foregroundColor(dev.isConnected ? PanelPalette.ink : .secondary)
                                             .frame(width: 18)
                                         Text(dev.name)
                                             .font(.system(size: 11.5, weight: dev.isConnected ? .semibold : .regular))
@@ -1144,7 +1144,7 @@ struct ControlCenterView: View {
                                         } else {
                                             Text(dev.isConnected ? "已连接" : "连接")
                                                 .font(.system(size: 10, weight: .medium))
-                                                .foregroundColor(dev.isConnected ? Color.accentColor : .secondary)
+                                                .foregroundColor(dev.isConnected ? PanelPalette.ink : .secondary)
                                         }
                                     }
                                     .padding(.horizontal, 8)
@@ -1167,7 +1167,7 @@ struct ControlCenterView: View {
                 HStack(spacing: 8) {
                     Image(systemName: audio.volumeSymbol)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color.accentColor)
+                        .foregroundColor(PanelPalette.ink)
                     Text("音频输出")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
@@ -1181,7 +1181,7 @@ struct ControlCenterView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: dev.symbolName)
                                     .font(.system(size: 12))
-                                    .foregroundColor(dev.isDefault ? Color.accentColor : .secondary)
+                                    .foregroundColor(dev.isDefault ? PanelPalette.ink : .secondary)
                                     .frame(width: 18)
                                 Text(dev.name)
                                     .font(.system(size: 11.5, weight: dev.isDefault ? .semibold : .regular))
@@ -1191,7 +1191,7 @@ struct ControlCenterView: View {
                                 if dev.isDefault {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundColor(Color.accentColor)
+                                        .foregroundColor(PanelPalette.ink)
                                 }
                             }
                             .padding(.horizontal, 8)
@@ -1214,7 +1214,7 @@ struct ControlCenterView: View {
             HStack(spacing: 7) {
                 Image(systemName: proxy.isProxyActive ? "network.badge.shield.half.filled" : "network")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(proxy.isProxyActive ? Color.accentColor : .secondary)
+                    .foregroundColor(proxy.isProxyActive ? PanelPalette.ink : .secondary)
                 Text(proxy.detectedClientName ?? "代理 / VPN")
                     .font(.system(size: 12.5, weight: .semibold))
                 if proxy.apiConnected {
@@ -1242,7 +1242,7 @@ struct ControlCenterView: View {
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11))
-                        .foregroundColor(showProxyAPIConfig ? Color.accentColor : .secondary)
+                        .foregroundColor(showProxyAPIConfig ? PanelPalette.ink : .secondary)
                 }
                 .buttonStyle(.panelHover(cornerRadius: 5, washInset: 2))
                 .help("配置 Mihomo / Clash 控制端口")
@@ -1264,7 +1264,7 @@ struct ControlCenterView: View {
                 PanelPillButton(
                     title: proxy.systemProxy.isAnyEnabled ? "系统代理：\(proxy.systemProxy.summary)" : "系统代理：关",
                     isActive: proxy.systemProxy.isAnyEnabled,
-                    tint: Color.accentColor,
+                    tint: nil,
                     fontSize: 10,
                     horizontalPadding: 8,
                     verticalPadding: 3.5
@@ -1276,7 +1276,7 @@ struct ControlCenterView: View {
                     PanelPillButton(
                         title: proxy.tunEnabled ? "TUN：开" : "TUN：关",
                         isActive: proxy.tunEnabled,
-                        tint: Color.accentColor,
+                        tint: nil,
                         fontSize: 10,
                         horizontalPadding: 8,
                         verticalPadding: 3.5
@@ -1315,7 +1315,7 @@ struct ControlCenterView: View {
                         SecureField("Secret（可选）", text: $proxy.customSecret)
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
-                        PanelPillButton(title: "连接", isActive: true, tint: Color.accentColor, fontSize: 10) {
+                        PanelPillButton(title: "连接", isActive: true, tint: nil, fontSize: 10) {
                             proxy.refresh()
                         }
                     }
@@ -1340,7 +1340,7 @@ struct ControlCenterView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "point.3.connected.trianglepath.dotted")
                                 .font(.system(size: 11))
-                                .foregroundColor(Color.accentColor)
+                                .foregroundColor(PanelPalette.ink)
                             Text(group.name)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(.primary)
@@ -1374,7 +1374,7 @@ struct ControlCenterView: View {
                                                 PanelPillButton(
                                                     title: g.name,
                                                     isActive: g.name == group.name,
-                                                    tint: Color.accentColor,
+                                                    tint: nil,
                                                     fontSize: 10,
                                                     horizontalPadding: 7,
                                                     verticalPadding: 2.5
@@ -1417,7 +1417,7 @@ struct ControlCenterView: View {
                                             HStack(spacing: 7) {
                                                 Image(systemName: node.isSelected ? "checkmark.circle.fill" : "circle")
                                                     .font(.system(size: 11))
-                                                    .foregroundColor(node.isSelected ? Color.accentColor : .secondary.opacity(0.5))
+                                                    .foregroundColor(node.isSelected ? PanelPalette.ink : .secondary.opacity(0.5))
                                                     .frame(width: 15)
                                                 Text(node.name)
                                                     .font(.system(size: 11, weight: node.isSelected ? .semibold : .regular))
@@ -1462,7 +1462,7 @@ struct ControlCenterView: View {
                     PanelPillButton(
                         title: mode.title,
                         isActive: glassSettings.appearanceMode == mode,
-                        tint: Color.accentColor,
+                        tint: nil,
                         fontSize: 10,
                         horizontalPadding: 7,
                         verticalPadding: 2.5
@@ -1506,7 +1506,7 @@ struct ControlCenterView: View {
                     Text("玻璃材质")
                         .font(.system(size: 10.5, weight: .medium))
                 }
-                .foregroundColor(showGlassDrawer ? Color.accentColor : .secondary)
+                .foregroundColor(showGlassDrawer ? PanelPalette.ink : .secondary)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
             }

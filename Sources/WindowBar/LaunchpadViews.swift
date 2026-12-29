@@ -92,11 +92,11 @@ final class AppTile: NSButton, NSDraggingSource {
     override func draw(_ dirtyRect: NSRect) {
         if selected || hovered || isHighlighted {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 1), xRadius: 10, yRadius: 10)
-            (selected ? NSColor.controlAccentColor : .labelColor)
+            (selected ? PanelPalette.nsInk : .labelColor)
                 .withAlphaComponent(isHighlighted ? 0.2 : selected ? 0.16 : 0.07).setFill()
             path.fill()
             if selected {
-                NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
+                PanelPalette.nsInk.withAlphaComponent(0.45).setStroke()
                 path.lineWidth = 1
                 path.stroke()
             }

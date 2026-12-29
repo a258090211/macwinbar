@@ -115,7 +115,7 @@ struct WeatherPanelView: View {
                 HStack(spacing: 4) {
                     Image(systemName: weather.settings.autoLocate ? "location.fill" : "mappin.and.ellipse")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(PanelPalette.ink)
                     Text(weather.snapshot?.cityName ?? (weather.settings.selectedCity?.name ?? "定位中..."))
                         .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
@@ -553,7 +553,7 @@ struct WeatherPanelView: View {
         return VStack(spacing: 0) {
             Text(item.hourLabel)
                 .font(.system(size: 10, weight: isNow ? .semibold : .regular))
-                .foregroundColor(isNow ? .accentColor : .secondary)
+                .foregroundColor(isNow ? PanelPalette.ink : .secondary)
                 .lineLimit(1)
 
             Spacer(minLength: 0)
@@ -641,7 +641,7 @@ struct WeatherPanelView: View {
         .frame(width: 44, height: hourlyCardHeight)
         .background(
             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(isNow ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.045))
+                .fill(isNow ? Color.primary.opacity(0.12) : Color.primary.opacity(0.045))
         )
     }
 
@@ -977,7 +977,7 @@ struct WeatherPanelView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "location.fill")
                                 .font(.system(size: 11.5))
-                                .foregroundColor(.accentColor)
+                                .foregroundColor(PanelPalette.ink)
                                 .frame(width: 18)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("自动定位当前城市")
@@ -990,13 +990,13 @@ struct WeatherPanelView: View {
                             if weather.settings.autoLocate {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.accentColor)
+                                    .foregroundColor(PanelPalette.ink)
                             }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                         .background(
-                            weather.settings.autoLocate ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
+                            weather.settings.autoLocate ? Color.primary.opacity(0.12) : Color.primary.opacity(0.045),
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                         .contentShape(Rectangle())
@@ -1056,7 +1056,7 @@ struct WeatherPanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "mappin.circle.fill")
                         .font(.system(size: 13))
-                        .foregroundColor(isSelected ? .accentColor : .secondary)
+                        .foregroundColor(isSelected ? PanelPalette.ink : .secondary)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(city.name)
@@ -1072,7 +1072,7 @@ struct WeatherPanelView: View {
                     if isSelected {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(PanelPalette.ink)
                     }
                 }
                 .contentShape(Rectangle())
@@ -1096,7 +1096,7 @@ struct WeatherPanelView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
-            isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.045),
+            isSelected ? Color.primary.opacity(0.12) : Color.primary.opacity(0.045),
             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
         )
     }

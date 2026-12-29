@@ -518,7 +518,7 @@ struct SystemStatusPopoverView: View {
                     icon: "laptopcomputer",
                     value: systemWattsValue,
                     subtitle: "整机功耗",
-                    tint: Color.accentColor,
+                    tint: PanelPalette.ink,
                     isActive: snap.systemLoadWatts > 0.5
                 )
             }
@@ -534,7 +534,7 @@ struct SystemStatusPopoverView: View {
                     PanelPillButton(
                         title: mode.label,
                         isActive: isActive,
-                        tint: isActive ? Color.accentColor : nil,
+                        tint: nil,
                         fontSize: 10,
                         horizontalPadding: 7,
                         verticalPadding: 2.5
@@ -625,7 +625,7 @@ struct SystemStatusPopoverView: View {
                     PanelPillButton(
                         title: preset.shortLabel,
                         isActive: isSelected,
-                        tint: isSelected && preset != .auto ? Color.accentColor : nil,
+                        tint: isSelected && preset != .auto ? PanelPalette.warmAmber : nil,
                         fontSize: 10,
                         horizontalPadding: 4,
                         verticalPadding: 4,
@@ -693,7 +693,7 @@ struct SystemStatusPopoverView: View {
                         PanelPillButton(
                             title: "授权免密",
                             isActive: true,
-                            tint: Color.accentColor,
+                            tint: nil,
                             fontSize: 10,
                             horizontalPadding: 7,
                             verticalPadding: 2.5
@@ -736,8 +736,13 @@ struct TrayMetricCell: Equatable {
     enum Graphic: Equatable {
         case none
         case sparkline([Double])
-        case ring(Double)
-        case verticalBar(Double)
+        case cpuChip(Double)
+        case memoryBars(Double)
+        case thermometer(Double)
+        case fanBlades(progress: Double, manual: Bool)
+        case gpuArc(Double)
+        case diskDrive(Double)
+        case networkArrows(downActive: Bool, upActive: Bool)
         case battery(percent: Int, charging: Bool, external: Bool, lowPower: Bool)
     }
     let label: String
@@ -753,21 +758,23 @@ enum SystemMonitorTrayFormatter {
             switch kind {
             case .cpu:
                 let alert: TrayMetricCell.AlertLevel = snap.cpuPercent >= 90 ? .critical : (snap.cpuPercent >= 75 ? .warning : .normal)
-                result.append(TrayMetricCell(label: "CPU", value: "\(snap.cpuPercent)%", alert: alert, graphic: .ring(Double(snap.cpuPercent) / 100.0)))
+                result.append(TrayMetricCell(label: "CPU", value: "\(snap.cpuPercent)%", alert: alert, graphic: .cpuChip(Double(snap.cpuPercent) / 100.0)))
             case .memory:
                 let alert: TrayMetricCell.AlertLevel = snap.memoryPercent >= 90 ? .critical : (snap.memoryPercent >= 78 ? .warning : .normal)
-                result.append(TrayMetricCell(label: "MEM", value: "\(snap.memoryPercent)%", alert: alert, graphic: .ring(Double(snap.memoryPercent) / 100.0)))
+                result.append(TrayMetricCell(label: "MEM", value: "\(snap.memoryPercent)%", alert: alert, graphic: .memoryBars(Double(snap.memoryPercent) / 100.0)))
             case .temperature:
                 if let temp = snap.temperatureCelsius {
                     let t = Int(temp.rounded())
                     let alert: TrayMetricCell.AlertLevel = t >= 85 ? .critical : (t >= 72 ? .warning : .normal)
                     let norm = max(0.08, min(1.0, (temp - 30.0) / 70.0))
-                    result.append(TrayMetricCell(label: "TMP", value: "\(t)°", alert: alert, graphic: .verticalBar(norm)))
+                    result.append(TrayMetricCell(label: "TMP", value: "\(t)°", alert: alert, graphic: .thermometer(norm)))
                 }
             case .fan:
                 if let rpm = snap.fanRPM {
                     let text = snap.fanIsManual ? "M\(MetricFormatters.formatRPM(rpm))" : MetricFormatters.formatRPM(rpm)
-                    result.append(TrayMetricCell(label: "FAN", value: text, alert: snap.fanIsManual ? .manual : .normal))
+                    let maxRPM = max(2000, snap.fanMaxRPM)
+                    let norm = max(0.08, min(1.0, Double(rpm) / Double(maxRPM)))
+                    result.append(TrayMetricCell(label: "FAN", value: text, alert: snap.fanIsManual ? .manual : .normal, graphic: .fanBlades(progress: norm, manual: snap.fanIsManual)))
                 }
             case .battery:
                 if let bat = snap.batteryPercent {
@@ -794,17 +801,19 @@ enum SystemMonitorTrayFormatter {
             case .gpu:
                 if let gpu = snap.gpuPercent {
                     let alert: TrayMetricCell.AlertLevel = gpu >= 88 ? .critical : (gpu >= 72 ? .warning : .normal)
-                    result.append(TrayMetricCell(label: "GPU", value: "\(gpu)%", alert: alert, graphic: .ring(Double(gpu) / 100.0)))
+                    result.append(TrayMetricCell(label: "GPU", value: "\(gpu)%", alert: alert, graphic: .gpuArc(Double(gpu) / 100.0)))
                 }
             case .disk:
                 let alert: TrayMetricCell.AlertLevel = snap.diskUsedPercent >= 92 ? .critical : (snap.diskUsedPercent >= 82 ? .warning : .normal)
-                result.append(TrayMetricCell(label: "DSK", value: "\(snap.diskUsedPercent)%", alert: alert, graphic: .ring(Double(snap.diskUsedPercent) / 100.0)))
+                result.append(TrayMetricCell(label: "DSK", value: "\(snap.diskUsedPercent)%", alert: alert, graphic: .diskDrive(Double(snap.diskUsedPercent) / 100.0)))
             case .network:
-                result.append(TrayMetricCell(label: "NET", value: "↓\(MetricFormatters.formatRate(snap.netDownBytesPerSec))", alert: .normal))
+                let downActive = snap.netDownBytesPerSec >= 1024
+                let upActive = snap.netUpBytesPerSec >= 1024
+                result.append(TrayMetricCell(label: "NET", value: MetricFormatters.formatRate(snap.netDownBytesPerSec), alert: .normal, graphic: .networkArrows(downActive: downActive, upActive: upActive)))
             }
         }
         if result.isEmpty {
-            result.append(TrayMetricCell(label: "CPU", value: "\(snap.cpuPercent)%", alert: .normal, graphic: .sparkline([Double(snap.cpuPercent) / 100.0])))
+            result.append(TrayMetricCell(label: "CPU", value: "\(snap.cpuPercent)%", alert: .normal, graphic: .cpuChip(Double(snap.cpuPercent) / 100.0)))
         }
         return result
     }
@@ -812,9 +821,14 @@ enum SystemMonitorTrayFormatter {
     static func graphicWidth(for graphic: TrayMetricCell.Graphic) -> CGFloat {
         switch graphic {
         case .none: return 0
-        case .sparkline: return 24
-        case .ring: return 16
-        case .verticalBar: return 6
+        case .sparkline: return 22
+        case .cpuChip: return 16
+        case .memoryBars: return 14
+        case .thermometer: return 11
+        case .fanBlades: return 16
+        case .gpuArc: return 16
+        case .diskDrive: return 16
+        case .networkArrows: return 12
         case .battery: return 23
         }
     }

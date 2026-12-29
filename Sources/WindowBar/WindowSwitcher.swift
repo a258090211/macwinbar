@@ -519,9 +519,9 @@ private final class SwitcherCardView: NSView {
         let cardPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
 
         if isSelected {
-            NSColor.controlAccentColor.withAlphaComponent(dark ? 0.26 : 0.15).setFill()
+            PanelPalette.nsInk.withAlphaComponent(dark ? 0.22 : 0.12).setFill()
             cardPath.fill()
-            NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+            PanelPalette.nsInk.withAlphaComponent(0.75).setStroke()
             cardPath.lineWidth = 2
             cardPath.stroke()
         } else if hovered {

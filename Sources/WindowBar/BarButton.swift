@@ -446,7 +446,7 @@ final class BarButton: NSButton {
                  ink.withAlphaComponent(isHighlighted ? 0.12 : 0.06))
         }
         if merging {
-            NSColor.controlAccentColor.setStroke()
+            PanelPalette.nsInk.withAlphaComponent(0.75).setStroke()
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
             path.lineWidth = 2
             path.stroke()
@@ -498,7 +498,7 @@ final class BarButton: NSButton {
         }
         if item.isFolder && item.partiallyMinimized && !merging {
             let rect = CGRect(x: 2, y: isFlipped ? bounds.height - 12 : 2, width: 11, height: 10)
-            fill(rect, 4, .controlAccentColor)
+            fill(rect, 4, PanelPalette.nsInk)
             symbol("minus", rect, .white, 8)
         }
         if item.isFolder && hovered {
@@ -626,7 +626,7 @@ final class BarButton: NSButton {
             drawBadge()
             drawAIActivity()
         }
-        let accent = NSColor.controlAccentColor
+        let accent = PanelPalette.nsInk
         let offset: CGFloat = isHighlighted ? 0.13 : hovering ? 0.075 : 0
         switch item.id {
         case .task, .app:
@@ -761,19 +761,20 @@ final class BarButton: NSButton {
 
     private func drawWeatherCapsule() {
         let sym = item.traySymbol ?? "cloud.sun"
+        let tint: NSColor = item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.84)
         if compact || bounds.width <= 34 {
-            symbol(sym, bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.9), 13.5)
+            symbol(sym, bounds, tint, 13.5)
             return
         }
         let iconRect = NSRect(x: 5, y: 0, width: 17, height: bounds.height)
-        symbol(sym, iconRect, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.9), 13)
+        symbol(sym, iconRect, tint, 13)
         let tempRect = NSRect(x: 23, y: 0, width: max(1, bounds.width - 27), height: bounds.height)
         text(item.title, tempRect, .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .labelColor)
     }
 
     private func drawNowPlayingCapsule() {
         let iconName = item.traySymbol ?? (item.active ? "waveform" : "music.note")
-        let iconColor: NSColor = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.80)
+        let iconColor: NSColor = item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.72)
         if bounds.width <= 44 {
             symbol(iconName, bounds, iconColor, compact ? 13.5 : 15)
             return
@@ -797,8 +798,7 @@ final class BarButton: NSButton {
             border.lineWidth = 0.75
             border.stroke()
         } else {
-            let bg = (item.active ? NSColor.controlAccentColor : NSColor.labelColor)
-                .withAlphaComponent(item.active ? (dark ? 0.22 : 0.14) : 0.08)
+            let bg = PanelPalette.nsInk.withAlphaComponent(item.active ? (dark ? 0.16 : 0.10) : 0.06)
             fill(artRect, compact ? 5 : 6, bg)
             symbol(iconName, artRect, iconColor, compact ? 11 : 12.5)
         }
@@ -823,7 +823,7 @@ final class BarButton: NSButton {
             text(item.title, NSRect(x: textX, y: topY, width: textW, height: topH),
                  titleFont, .labelColor)
             let subColor: NSColor = (item.trayAccentPositive && item.active)
-                ? .controlAccentColor
+                ? PanelPalette.nsInk.withAlphaComponent(0.84)
                 : .secondaryLabelColor
             text(sub, NSRect(x: textX, y: botY, width: textW, height: botH),
                  subFont, subColor)
@@ -843,13 +843,13 @@ final class BarButton: NSButton {
                 width: size,
                 height: size
             )
-            fill(circle, size / 2, NSColor.controlAccentColor.withAlphaComponent(dark ? 0.24 : 0.16))
+            fill(circle, size / 2, PanelPalette.nsInk.withAlphaComponent(dark ? 0.18 : 0.11))
         }
         let color: NSColor
         if emphasized {
-            color = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.90)
+            color = item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.86)
         } else {
-            color = .labelColor.withAlphaComponent(hovering ? 0.96 : 0.78)
+            color = .labelColor.withAlphaComponent(hovering ? 0.96 : 0.74)
         }
         let drawRect = symbolName == "play.fill" ? bounds.offsetBy(dx: 0.75, dy: 0) : bounds
         let pt: CGFloat = emphasized ? (compact ? 10.5 : 12) : (compact ? 9.5 : 11)
@@ -859,21 +859,21 @@ final class BarButton: NSButton {
     private func drawSystemMonitorCapsule() {
         let cells = item.trayMetricCells
         guard !cells.isEmpty else {
-            let tint: NSColor = item.trayAccentPositive ? .labelColor : .systemOrange
+            let tint: NSColor = item.trayAccentPositive ? .labelColor : PanelPalette.nsWarmAmber
             text(item.title, bounds.insetBy(dx: 4, dy: 0), .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold), tint, centered: true)
             return
         }
         let useStacked = item.trayStackedMetrics && !compact
         let useGraphical = item.trayGraphicalMetrics && !compact
-        let cellGap: CGFloat = useStacked ? 8 : 9
+        let cellGap: CGFloat = useStacked ? 9 : 10
         let valFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        let lblFont = NSFont.systemFont(ofSize: useStacked ? 8.0 : 9.5, weight: .medium)
+        let lblFont = NSFont.systemFont(ofSize: useStacked ? 7.5 : 9.5, weight: .semibold)
 
         func alertTint(for alert: TrayMetricCell.AlertLevel, defaultColor: NSColor) -> NSColor {
             switch alert {
             case .normal: return defaultColor
-            case .warning, .manual: return .systemOrange
-            case .critical: return .systemRed
+            case .warning, .manual: return PanelPalette.nsWarmAmber
+            case .critical: return PanelPalette.nsSoftRed
             }
         }
 
@@ -905,15 +905,28 @@ final class BarButton: NSButton {
                 let gRect = NSRect(x: x, y: floor(bounds.midY - 8), width: entry.gw, height: 16)
                 switch cell.graphic {
                 case .sparkline(let history):
-                    let tint = alertTint(for: cell.alert, defaultColor: .systemGreen)
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsSageGreen)
                     drawMiniSparkline(history, in: gRect, tint: tint)
-                case .ring(let progress):
-                    let baseTint: NSColor = cell.label == "CPU" ? .systemGreen : (cell.label == "MEM" ? .systemTeal : (cell.label == "GPU" ? .systemPurple : .systemBlue))
-                    let tint = alertTint(for: cell.alert, defaultColor: baseTint)
-                    drawMiniRing(progress: progress, in: gRect, tint: tint)
-                case .verticalBar(let progress):
-                    let tint = alertTint(for: cell.alert, defaultColor: .systemMint)
-                    drawMiniVerticalBar(progress: progress, in: gRect, tint: tint)
+                case .cpuChip(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsSageGreen)
+                    drawMiniCPUChip(progress: progress, in: gRect, tint: tint)
+                case .memoryBars(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsCyan)
+                    drawMiniMemoryBars(progress: progress, in: gRect, tint: tint)
+                case .thermometer(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsTeal)
+                    drawMiniThermometer(progress: progress, in: gRect, tint: tint)
+                case .fanBlades(let progress, let manual):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsCyan)
+                    drawMiniFanDial(progress: progress, manual: manual, in: gRect, tint: tint)
+                case .gpuArc(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsViolet)
+                    drawMiniGPUArc(progress: progress, in: gRect, tint: tint)
+                case .diskDrive(let progress):
+                    let tint = alertTint(for: cell.alert, defaultColor: PanelPalette.nsWarmAmber)
+                    drawMiniDiskDrive(progress: progress, in: gRect, tint: tint)
+                case .networkArrows(let downActive, let upActive):
+                    drawMiniNetworkArrows(downActive: downActive, upActive: upActive, in: gRect)
                 case .battery(let pct, let charging, let external, let lowPower):
                     drawMiniBattery(percent: pct, charging: charging, external: external, lowPower: lowPower, in: gRect)
                 case .none:
@@ -934,7 +947,7 @@ final class BarButton: NSButton {
                 let topY: CGFloat = isFlipped ? floor((bounds.height - totalH) / 2) : floor((bounds.height - totalH) / 2) + botH + lineGap
                 let botY: CGFloat = isFlipped ? topY + topH + lineGap : floor((bounds.height - totalH) / 2)
                 text(cell.label, NSRect(x: tx, y: topY, width: entry.tw, height: topH),
-                     lblFont, .secondaryLabelColor.withAlphaComponent(0.85), centered: true)
+                     lblFont, .secondaryLabelColor.withAlphaComponent(0.76), centered: true)
                 text(cell.value, NSRect(x: tx, y: botY, width: entry.tw, height: botH),
                      valFont, valColor, centered: true)
             } else {
@@ -966,7 +979,7 @@ final class BarButton: NSButton {
         for pt in pts { area.line(to: pt) }
         area.line(to: NSPoint(x: pts.last!.x, y: baseY))
         area.close()
-        tint.withAlphaComponent(0.28).setFill()
+        tint.withAlphaComponent(0.22).setFill()
         area.fill()
 
         let stroke = NSBezierPath()
@@ -979,89 +992,247 @@ final class BarButton: NSButton {
         stroke.stroke()
     }
 
-    private func drawMiniRing(progress: Double, in rect: NSRect, tint: NSColor) {
-        let side = min(rect.width, rect.height) - 2
+    /// Precision microchip silhouette with 4-side pins and internal rising load level
+    private func drawMiniCPUChip(progress: Double, in rect: NSRect, tint: NSColor) {
+        let body = NSRect(x: floor(rect.midX - 5.5), y: floor(rect.midY - 5.5), width: 11, height: 11)
+        let frameColor = NSColor.labelColor.withAlphaComponent(0.46)
+        frameColor.setStroke()
+
+        // 2 micro-pins on each side
+        let pins = NSBezierPath()
+        pins.lineWidth = 1.0
+        pins.lineCapStyle = .round
+        for offset: CGFloat in [3.2, 7.8] {
+            // Top & Bottom
+            pins.move(to: NSPoint(x: body.minX + offset, y: body.minY - 1.8))
+            pins.line(to: NSPoint(x: body.minX + offset, y: body.minY - 0.3))
+            pins.move(to: NSPoint(x: body.minX + offset, y: body.maxY + 0.3))
+            pins.line(to: NSPoint(x: body.minX + offset, y: body.maxY + 1.8))
+            // Left & Right
+            pins.move(to: NSPoint(x: body.minX - 1.8, y: body.minY + offset))
+            pins.line(to: NSPoint(x: body.minX - 0.3, y: body.minY + offset))
+            pins.move(to: NSPoint(x: body.maxX + 0.3, y: body.minY + offset))
+            pins.line(to: NSPoint(x: body.maxX + 1.8, y: body.minY + offset))
+        }
+        pins.stroke()
+
+        // Chip die housing
+        fill(body, 2.5, NSColor.labelColor.withAlphaComponent(0.08))
+        let shell = NSBezierPath(roundedRect: body.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.2, yRadius: 2.2)
+        shell.lineWidth = 1.0
+        frameColor.setStroke()
+        shell.stroke()
+
+        // Internal rising load fill
+        let inner = body.insetBy(dx: 2.2, dy: 2.2)
+        let clamped = max(0.14, min(1.0, progress))
+        let fillH = max(1.6, inner.height * CGFloat(clamped))
+        let fillY = isFlipped ? inner.maxY - fillH : inner.minY
+        fill(NSRect(x: inner.minX, y: fillY, width: inner.width, height: fillH), 1.0, tint)
+    }
+
+    /// 4-segment stacked precision memory level bars
+    private func drawMiniMemoryBars(progress: Double, in rect: NSRect, tint: NSColor) {
+        let barW: CGFloat = 11
+        let barH: CGFloat = 2.2
+        let gap: CGFloat = 1.6
+        let count = 4
+        let totalH = CGFloat(count) * barH + CGFloat(count - 1) * gap
+        let startX = floor(rect.midX - barW / 2)
+        let startY = floor(rect.midY - totalH / 2)
+        let clamped = max(0.0, min(1.0, progress))
+        let exactLit = clamped * Double(count)
+
+        for i in 0..<count {
+            // Index 0 = bottom bar, index 3 = top bar
+            let y: CGFloat = isFlipped
+                ? startY + CGFloat(count - 1 - i) * (barH + gap)
+                : startY + CGFloat(i) * (barH + gap)
+            let barRect = NSRect(x: startX, y: y, width: barW, height: barH)
+            let level = max(0.0, min(1.0, exactLit - Double(i)))
+            if level >= 0.65 {
+                fill(barRect, 1.1, tint)
+            } else if level > 0.15 {
+                fill(barRect, 1.1, tint.withAlphaComponent(0.45))
+            } else {
+                fill(barRect, 1.1, NSColor.labelColor.withAlphaComponent(0.16))
+            }
+        }
+    }
+
+    /// Precision thermometer silhouette (stem + bulb) with rising thermal level
+    private func drawMiniThermometer(progress: Double, in rect: NSRect, tint: NSColor) {
+        let cx = floor(rect.midX) + 0.5
+        let topY: CGFloat = isFlipped ? rect.minY + 1.5 : rect.maxY - 1.5
+        let bulbCenterY: CGFloat = isFlipped ? rect.maxY - 4.0 : rect.minY + 4.0
+        let bulbR: CGFloat = 3.1
+        let stemW: CGFloat = 3.6
+        let stemMinY = min(topY, bulbCenterY)
+        let stemH = abs(bulbCenterY - topY)
+
+        // Outer glass tube + bulb track
+        let trackColor = NSColor.labelColor.withAlphaComponent(0.16)
+        let stemRect = NSRect(x: cx - stemW / 2, y: stemMinY, width: stemW, height: stemH)
+        fill(stemRect, stemW / 2, trackColor)
+        let bulbRect = NSRect(x: cx - bulbR, y: bulbCenterY - bulbR, width: bulbR * 2, height: bulbR * 2)
+        fill(bulbRect, bulbR, tint)
+
+        // Subtle outline on stem
+        let outline = NSBezierPath(roundedRect: stemRect.insetBy(dx: 0.35, dy: 0.35), xRadius: stemW / 2, yRadius: stemW / 2)
+        outline.lineWidth = 0.85
+        NSColor.labelColor.withAlphaComponent(0.42).setStroke()
+        outline.stroke()
+
+        // Rising liquid column
+        let clamped = max(0.12, min(1.0, progress))
+        let colW: CGFloat = 1.8
+        let maxColH = max(2, stemH - 2.2)
+        let colH = max(2.0, maxColH * CGFloat(clamped))
+        let colY: CGFloat = isFlipped ? bulbCenterY - colH : bulbCenterY
+        fill(NSRect(x: cx - colW / 2, y: colY, width: colW, height: colH), colW / 2, tint)
+    }
+
+    /// 270° open dial arc around a micro fan glyph
+    private func drawMiniFanDial(progress: Double, manual: Bool, in rect: NSRect, tint: NSColor) {
         let center = NSPoint(x: rect.midX, y: rect.midY)
-        let radius = side / 2
+        let radius: CGFloat = 6.6
+        let startDeg: CGFloat = isFlipped ? 135 : 225
+        let sweepDeg: CGFloat = 270
+        let endTrackDeg: CGFloat = isFlipped ? startDeg + sweepDeg : startDeg - sweepDeg
+
         let track = NSBezierPath()
-        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
-        track.lineWidth = 2.1
+        track.appendArc(withCenter: center, radius: radius, startAngle: startDeg, endAngle: endTrackDeg, clockwise: !isFlipped)
+        track.lineWidth = 1.6
+        track.lineCapStyle = .round
         NSColor.labelColor.withAlphaComponent(0.16).setStroke()
         track.stroke()
 
-        let clamped = max(0.04, min(1.0, progress))
-        let startAngle: CGFloat = isFlipped ? -90 : 90
-        let endAngle: CGFloat = isFlipped ? startAngle + CGFloat(clamped) * 360 : startAngle - CGFloat(clamped) * 360
+        let clamped = max(0.08, min(1.0, progress))
+        let endFillDeg: CGFloat = isFlipped ? startDeg + sweepDeg * CGFloat(clamped) : startDeg - sweepDeg * CGFloat(clamped)
         let arc = NSBezierPath()
-        arc.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: !isFlipped)
-        arc.lineWidth = 2.1
+        arc.appendArc(withCenter: center, radius: radius, startAngle: startDeg, endAngle: endFillDeg, clockwise: !isFlipped)
+        arc.lineWidth = 1.6
         arc.lineCapStyle = .round
         tint.setStroke()
         arc.stroke()
+
+        let iconTint = manual ? PanelPalette.nsWarmAmber : NSColor.labelColor.withAlphaComponent(0.76)
+        symbol("fanblades.fill", rect.insetBy(dx: 3.5, dy: 3.5), iconTint, 7.2)
     }
 
-    private func drawMiniVerticalBar(progress: Double, in rect: NSRect, tint: NSColor) {
-        let barRect = NSRect(x: floor(rect.midX - 2.5), y: rect.minY + 1, width: 5, height: rect.height - 2)
-        fill(barRect, 2.5, NSColor.labelColor.withAlphaComponent(0.16))
-        let clamped = max(0.12, min(1.0, progress))
-        let h = max(3, barRect.height * CGFloat(clamped))
-        let fillY = isFlipped ? barRect.maxY - h : barRect.minY
-        fill(NSRect(x: barRect.minX, y: fillY, width: barRect.width, height: h), 2.5, tint)
+    /// 240° precision horseshoe gauge with center pip (GPU load)
+    private func drawMiniGPUArc(progress: Double, in rect: NSRect, tint: NSColor) {
+        let center = NSPoint(x: rect.midX, y: rect.midY + (isFlipped ? 0.5 : -0.5))
+        let radius: CGFloat = 6.2
+        let startDeg: CGFloat = isFlipped ? 150 : 210
+        let sweepDeg: CGFloat = 240
+        let endTrackDeg: CGFloat = isFlipped ? startDeg + sweepDeg : startDeg - sweepDeg
+
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: startDeg, endAngle: endTrackDeg, clockwise: !isFlipped)
+        track.lineWidth = 2.0
+        track.lineCapStyle = .round
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+        track.stroke()
+
+        let clamped = max(0.06, min(1.0, progress))
+        let endFillDeg: CGFloat = isFlipped ? startDeg + sweepDeg * CGFloat(clamped) : startDeg - sweepDeg * CGFloat(clamped)
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius, startAngle: startDeg, endAngle: endFillDeg, clockwise: !isFlipped)
+        arc.lineWidth = 2.0
+        arc.lineCapStyle = .round
+        tint.setStroke()
+        arc.stroke()
+
+        let pip = NSRect(x: center.x - 1.5, y: center.y - 1.5, width: 3.0, height: 3.0)
+        fill(pip, 1.5, tint.withAlphaComponent(0.82))
+    }
+
+    /// Precision horizontal SSD enclosure with internal capacity fill and LED pip
+    private func drawMiniDiskDrive(progress: Double, in rect: NSRect, tint: NSColor) {
+        let body = NSRect(x: floor(rect.midX - 7.0), y: floor(rect.midY - 4.8), width: 14, height: 9.6)
+        let frameColor = NSColor.labelColor.withAlphaComponent(0.46)
+        fill(body, 2.4, NSColor.labelColor.withAlphaComponent(0.08))
+        let shell = NSBezierPath(roundedRect: body.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.2, yRadius: 2.2)
+        shell.lineWidth = 1.0
+        frameColor.setStroke()
+        shell.stroke()
+
+        // Horizontal usage track inside drive
+        let barRect = NSRect(x: body.minX + 2.2, y: floor(body.midY - 1.3), width: body.width - 6.8, height: 2.6)
+        fill(barRect, 1.3, NSColor.labelColor.withAlphaComponent(0.16))
+        let clamped = max(0.10, min(1.0, progress))
+        let fillW = max(1.8, barRect.width * CGFloat(clamped))
+        fill(NSRect(x: barRect.minX, y: barRect.minY, width: fillW, height: barRect.height), 1.3, tint)
+
+        // Activity LED dot on right
+        let dot = NSRect(x: body.maxX - 3.6, y: floor(body.midY - 1.0), width: 2.0, height: 2.0)
+        fill(dot, 1.0, tint.withAlphaComponent(0.85))
+    }
+
+    /// Paired vertical micro throughput arrows (↓ / ↑)
+    private func drawMiniNetworkArrows(downActive: Bool, upActive: Bool, in rect: NSRect) {
+        let downColor = downActive ? PanelPalette.nsCyan : NSColor.labelColor.withAlphaComponent(0.34)
+        let upColor = upActive ? PanelPalette.nsSageGreen : NSColor.labelColor.withAlphaComponent(0.34)
+        let leftRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width / 2, height: rect.height)
+        let rightRect = NSRect(x: rect.midX, y: rect.minY, width: rect.width / 2, height: rect.height)
+        symbol("arrow.down", leftRect, downColor, 9.0)
+        symbol("arrow.up", rightRect, upColor, 9.0)
     }
 
     private func drawMiniBattery(percent: Int, charging: Bool, external: Bool, lowPower: Bool, in rect: NSRect) {
-        let bodyRect = NSRect(x: floor(rect.minX), y: floor(rect.midY - 5.5), width: 20, height: 11)
-        let strokeColor = NSColor.labelColor.withAlphaComponent(0.55)
+        let bodyRect = NSRect(x: floor(rect.minX), y: floor(rect.midY - 5.25), width: 19.5, height: 10.5)
+        let strokeColor = NSColor.labelColor.withAlphaComponent(0.50)
         let shell = NSBezierPath(roundedRect: bodyRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.8, yRadius: 2.8)
         shell.lineWidth = 1.0
         strokeColor.setStroke()
         shell.stroke()
 
-        let cap = NSRect(x: bodyRect.maxX + 1, y: floor(bodyRect.midY - 2), width: 2, height: 4)
-        fill(cap, 1, strokeColor)
+        let cap = NSRect(x: bodyRect.maxX + 1, y: floor(bodyRect.midY - 2), width: 1.8, height: 4)
+        fill(cap, 0.9, strokeColor)
 
-        let inner = bodyRect.insetBy(dx: 2, dy: 2)
+        let inner = bodyRect.insetBy(dx: 2.0, dy: 2.0)
         let clamped = max(0.06, min(1.0, Double(percent) / 100.0))
         let fillW = max(1.5, inner.width * CGFloat(clamped))
         let fillColor: NSColor
         if charging {
-            fillColor = .systemGreen
+            fillColor = PanelPalette.nsSageGreen
         } else if lowPower {
-            fillColor = .systemYellow
+            fillColor = PanelPalette.nsWarmAmber
         } else if percent <= 20 && !external {
-            fillColor = .systemRed
+            fillColor = PanelPalette.nsSoftRed
         } else {
-            fillColor = .labelColor.withAlphaComponent(0.85)
+            fillColor = NSColor.labelColor.withAlphaComponent(0.84)
         }
-        fill(NSRect(x: inner.minX, y: inner.minY, width: fillW, height: inner.height), 1.4, fillColor)
+        fill(NSRect(x: inner.minX, y: inner.minY, width: fillW, height: inner.height), 1.3, fillColor)
 
         if charging {
-            symbol("bolt.fill", bodyRect, .white, 7.5)
+            symbol("bolt.fill", bodyRect, PanelPalette.nsInkContrast, 7.2)
         }
     }
 
     private func drawControlCenterCapsule() {
         let iconName = item.traySymbol ?? "switch.2"
-        symbol(iconName, bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.88), compact ? 14 : 16)
+        symbol(iconName, bounds, item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.80), compact ? 14 : 16)
     }
 
     private func drawVPNCapsule() {
         let iconName = item.active ? "network.badge.shield.half.filled" : "network"
-        let color: NSColor = item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.68)
+        let color: NSColor = item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.62)
         symbol(iconName, bounds, color, compact ? 13.5 : 15)
     }
 
     private func drawAgentQuotaCapsule() {
         let cells = item.trayAgentQuotaCells
         guard !cells.isEmpty else {
-            symbol("sparkles", bounds, item.active ? .controlAccentColor : .labelColor.withAlphaComponent(0.85), compact ? 13.5 : 15)
+            symbol("sparkles", bounds, item.active ? PanelPalette.nsInk : .labelColor.withAlphaComponent(0.80), compact ? 13.5 : 15)
             return
         }
         func tintColor(for alert: TrayAgentQuotaCell.Alert) -> NSColor {
             switch alert {
-            case .normal: return .systemGreen
-            case .warning: return .systemOrange
-            case .critical: return .systemRed
+            case .normal: return PanelPalette.nsSageGreen
+            case .warning: return PanelPalette.nsWarmAmber
+            case .critical: return PanelPalette.nsSoftRed
             }
         }
         if compact {

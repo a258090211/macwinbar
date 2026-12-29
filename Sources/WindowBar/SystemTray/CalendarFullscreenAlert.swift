@@ -139,7 +139,7 @@ private struct CalendarFullscreenAlertView: View {
                         .foregroundColor(.secondary)
                     Text(statusText)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(PanelPalette.ink)
                 }
 
                 Text(event.title)

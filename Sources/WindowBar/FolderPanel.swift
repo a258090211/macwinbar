@@ -97,7 +97,7 @@ final class FolderRow: NSTableRowView {
 
     override func drawSelection(in dirtyRect: NSRect) {
         let opacity: CGFloat = Glass.accessible ? 0.28 : 0.19
-        fill(NSColor.controlAccentColor.withAlphaComponent(opacity + (hovered ? 0.08 : 0)))
+        fill(PanelPalette.nsInk.withAlphaComponent(opacity + (hovered ? 0.08 : 0)))
     }
 }
 

@@ -77,7 +77,7 @@ final class GroupNotice: NSPanel {
         let icon = preview ? "square.on.square" : action == nil ? "info.circle.fill" : "checkmark.circle.fill"
         symbol.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
-        symbol.contentTintColor = preview ? .controlAccentColor : action == nil ? .secondaryLabelColor : .systemGreen
+        symbol.contentTintColor = preview ? PanelPalette.nsInk : action == nil ? .secondaryLabelColor : PanelPalette.nsSageGreen
         label.stringValue = preview ? "松手" + text : text
         label.toolTip = label.stringValue
         let trailing: CGFloat = action == nil ? 18 : 91
@@ -190,7 +190,7 @@ final class GroupCard: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let accent = NSColor.controlAccentColor
+        let accent = PanelPalette.nsInk
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
         let hot = hovered && owner?.isDragging == false
         if hot || selected || isHighlighted {
@@ -476,7 +476,7 @@ final class GroupPanel: NSPanel {
         enable.toolTip = "需要允许 WindowBar 录制屏幕。只在浮窗打开时获取窗口缩略图，不保存到磁盘。"
         for button in [enable, undo] {
             button.isBordered = false
-            button.contentTintColor = .controlAccentColor
+            button.contentTintColor = PanelPalette.nsInk
         }
         undo.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
         undo.imagePosition = .imageLeading
@@ -661,7 +661,7 @@ final class GroupPanel: NSPanel {
         undo.isHidden = !showReceipt
         let end = !enable.isHidden ? enable.frame.minX : !undo.isHidden ? undo.frame.minX : surface.bounds.width - 14
         status.frame = CGRect(x: 64, y: surface.bounds.height - 32, width: max(1, end - 67), height: 19)
-        status.textColor = dragHint != nil ? .controlAccentColor : showReceipt ? .labelColor : .secondaryLabelColor
+        status.textColor = dragHint != nil ? PanelPalette.nsInk : showReceipt ? .labelColor : .secondaryLabelColor
         status.stringValue = dragHint ?? receipt?.message ?? "\(cards.count) 扇"
     }
 

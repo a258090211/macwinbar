@@ -1630,7 +1630,7 @@ struct NowPlayingPopoverView: View {
                                 Text(st.appName)
                                     .font(.system(size: 10, weight: .medium))
                             }
-                            .foregroundColor(Color.accentColor)
+                            .foregroundColor(PanelPalette.ink)
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 1)
@@ -1645,11 +1645,11 @@ struct NowPlayingPopoverView: View {
                 } label: {
                     Text("词")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(showLyricsPanel ? .white : .secondary)
+                        .foregroundColor(showLyricsPanel ? PanelPalette.inkContrast : .secondary)
                         .frame(width: 26, height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(showLyricsPanel ? Color.accentColor : Color.primary.opacity(0.08))
+                                .fill(showLyricsPanel ? PanelPalette.ink : Color.primary.opacity(0.08))
                         )
                 }
                 .buttonStyle(.plain)
@@ -1687,7 +1687,7 @@ struct NowPlayingPopoverView: View {
                                     } label: {
                                         Text(String(format: "%+.1fs", engine.lyricOffset))
                                             .font(.system(size: 9, weight: .semibold, design: .rounded))
-                                            .foregroundColor(Color.accentColor)
+                                            .foregroundColor(PanelPalette.ink)
                                             .padding(.horizontal, 3)
                                     }
                                     .buttonStyle(.plain)
@@ -1722,7 +1722,7 @@ struct NowPlayingPopoverView: View {
                         PanelPillButton(
                             title: engine.showLyricsInBar ? "栏词：开" : "栏词：关",
                             isActive: engine.showLyricsInBar,
-                            tint: Color.accentColor,
+                            tint: nil,
                             fontSize: 9.5,
                             horizontalPadding: 6,
                             verticalPadding: 2
@@ -1844,11 +1844,11 @@ struct NowPlayingPopoverView: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(PanelPalette.ink)
                             .frame(width: 42, height: 42)
                         Image(systemName: st.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PanelPalette.inkContrast)
                             .offset(x: st.isPlaying ? 0 : 1)
                     }
                 }
@@ -1880,7 +1880,7 @@ struct NowPlayingPopoverView: View {
                         PanelPillButton(
                             title: useAppVol ? "切至系统音量" : "切至应用音量",
                             isActive: useAppVol,
-                            tint: Color.accentColor,
+                            tint: nil,
                             fontSize: 9,
                             horizontalPadding: 6,
                             verticalPadding: 1.5
@@ -1897,7 +1897,7 @@ struct NowPlayingPopoverView: View {
                         } label: {
                             Image(systemName: session.isMuted || session.volume <= 0.005 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                 .font(.system(size: 11.5))
-                                .foregroundColor(session.isMuted ? PanelPalette.softRed : Color.accentColor)
+                                .foregroundColor(session.isMuted ? PanelPalette.softRed : PanelPalette.ink)
                                 .frame(width: 18, height: 18)
                         }
                         .buttonStyle(.panelHover(cornerRadius: 5, washInset: 1))
@@ -1909,7 +1909,7 @@ struct NowPlayingPopoverView: View {
                             ),
                             range: 0...100,
                             variant: .slim,
-                            tint: Color.accentColor
+                            tint: nil
                         )
 
                         Text(session.isMuted ? "静音" : "\(Int((session.volume * 100).rounded()))%")
@@ -1976,13 +1976,13 @@ struct NowPlayingPopoverView: View {
         } else {
             ZStack {
                 LinearGradient(
-                    colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0.10)],
+                    colors: [Color.primary.opacity(0.14), Color.primary.opacity(0.05)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 Image(systemName: state.isPlaying ? "waveform" : "music.note")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(Color.accentColor)
+                    .foregroundColor(PanelPalette.ink)
             }
         }
     }

@@ -35,7 +35,7 @@ private final class SnapBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let bar = layoutInfo else { return }
-        let accent = NSColor.controlAccentColor
+        let accent = PanelPalette.nsInk
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         for tile in bar.tiles {
             let active = tile.zone == selected
@@ -82,9 +82,9 @@ final class SnapBar: SplitOverlay {
 private final class PreviewPlate: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+        layer?.backgroundColor = PanelPalette.nsInk.withAlphaComponent(0.14).cgColor
         layer?.borderWidth = 2
-        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+        layer?.borderColor = PanelPalette.nsInk.withAlphaComponent(0.65).cgColor
     }
 }
 
@@ -169,7 +169,7 @@ private final class SplitChoiceButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 3), xRadius: 11, yRadius: 11)
-        let tint = NSColor.controlAccentColor
+        let tint = PanelPalette.nsInk
         NSColor.windowBackgroundColor.withAlphaComponent(0.86).setFill()
         shape.fill()
         if selected || isHighlighted {
@@ -411,7 +411,7 @@ final class SplitResizePreview: SplitOverlay {
             tiles[cell] = tile
         }
         Glass.clip(grip, radius: seam == .center ? 9 : 3)
-        grip.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        grip.layer?.backgroundColor = PanelPalette.nsInk.cgColor
         grip.layer?.borderColor = NSColor.white.withAlphaComponent(0.85).cgColor
         grip.layer?.borderWidth = 1
         surface.addSubview(grip)
@@ -582,7 +582,7 @@ final class SplitHandle: NSView {
         if let menu = contextMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
     override func draw(_ dirtyRect: NSRect) {
-        let accent = NSColor.controlAccentColor
+        let accent = PanelPalette.nsInk
         let grip: NSBezierPath
         let mark: NSBezierPath
         if seam == .center {

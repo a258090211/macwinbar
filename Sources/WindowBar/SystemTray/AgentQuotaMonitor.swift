@@ -788,7 +788,7 @@ struct AgentQuotaPopoverView: View {
             HStack(spacing: 8) {
                 Image(systemName: "gauge.with.dots.needle.67percent")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(Color.accentColor)
+                    .foregroundColor(PanelPalette.ink)
                 Text("Agent 余量监控")
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
@@ -843,7 +843,7 @@ struct AgentQuotaPopoverView: View {
                         Text(store.hasDeepSeekKey ? "DeepSeek Key" : "配置 DeepSeek")
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .foregroundColor(showDeepSeekConfig ? Color.accentColor : .secondary)
+                    .foregroundColor(showDeepSeekConfig ? PanelPalette.ink : .secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                 }
@@ -902,7 +902,7 @@ struct AgentQuotaPopoverView: View {
                 SecureField("sk-...", text: $deepSeekKeyInput)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
-                PanelPillButton(title: "保存", isActive: true, tint: Color.accentColor, fontSize: 10) {
+                PanelPillButton(title: "保存", isActive: true, tint: nil, fontSize: 10) {
                     if store.saveDeepSeekAPIKey(deepSeekKeyInput) {
                         deepSeekKeyInput = ""
                         deepSeekFeedback = nil
@@ -928,7 +928,7 @@ struct AgentQuotaPopoverView: View {
             HStack(spacing: 7) {
                 Image(systemName: card.symbolName)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color.accentColor)
+                    .foregroundColor(PanelPalette.ink)
                     .frame(width: 16)
 
                 Text(card.name)
@@ -985,7 +985,7 @@ struct AgentQuotaPopoverView: View {
                         Text("配置 DeepSeek API Key 查询余额")
                             .font(.system(size: 10.5, weight: .medium))
                     }
-                    .foregroundColor(Color.accentColor)
+                    .foregroundColor(PanelPalette.ink)
                 }
                 .buttonStyle(.plain)
             } else if let note = card.detailNote {

@@ -417,7 +417,7 @@ final class Launchpad: NSPanel, NSSearchFieldDelegate {
         let origin = target.convert(CGPoint(x: CGFloat(gap - line * columns) * cell.width,
                                             y: CGFloat(line) * cell.height), to: surface)
         marker.frame = CGRect(x: origin.x - 1.5, y: origin.y + 12, width: 3, height: cell.height - 24)
-        marker.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        marker.layer?.backgroundColor = PanelPalette.nsInk.cgColor
         marker.isHidden = false
         if commit {
             clearDrop()

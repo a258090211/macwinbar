@@ -172,8 +172,8 @@ private struct SettingsView: View {
                         }
                         .font(.system(size: 13, weight: model.page == page ? .semibold : .regular))
                         .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                        .foregroundStyle(model.page == page ? Color.white : Color.primary)
-                        .background(model.page == page ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(model.page == page ? PanelPalette.inkContrast : Color.primary)
+                        .background(model.page == page ? PanelPalette.ink : .clear, in: RoundedRectangle(cornerRadius: 9))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -423,7 +423,7 @@ private struct ShortcutRecorderButton: View {
                 .frame(minWidth: 84)
         }
         .buttonStyle(.bordered)
-        .tint(recording ? .accentColor : nil)
+        .tint(recording ? PanelPalette.ink : nil)
         .onDisappear { stopRecording() }
     }
 

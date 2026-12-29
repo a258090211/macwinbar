@@ -290,7 +290,7 @@ private struct CalendarPopoverView: View {
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(selected ? .accentColor : .secondary)
+                        .foregroundColor(selected ? PanelPalette.ink : .secondary)
                 }
                 Text(title)
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
@@ -299,7 +299,7 @@ private struct CalendarPopoverView: View {
                     Text(badge)
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(selected ? .accentColor : .secondary)
+                        .foregroundColor(selected ? PanelPalette.ink : .secondary)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -392,10 +392,10 @@ private struct CalendarPopoverView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(active ? .white : .primary)
+                .foregroundColor(active ? PanelPalette.inkContrast : .primary)
                 .frame(width: 24, height: 24)
                 .background(
-                    active ? Color.accentColor : Color.primary.opacity(0.065),
+                    active ? PanelPalette.ink : Color.primary.opacity(0.065),
                     in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 )
         }
@@ -440,11 +440,11 @@ private struct CalendarPopoverView: View {
                     } label: {
                         Text("\(m)月")
                             .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                            .foregroundColor(selected ? .white : .primary)
+                            .foregroundColor(selected ? PanelPalette.inkContrast : .primary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 32)
                             .background(
-                                selected ? Color.accentColor : Color.primary.opacity(0.055),
+                                selected ? PanelPalette.ink : Color.primary.opacity(0.055),
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                     }
@@ -467,7 +467,7 @@ private struct CalendarPopoverView: View {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 11.5))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(PanelPalette.ink)
 
                 TextField("如：明天 14:00-15:00 评审 /工作", text: $ui.quickAddText)
                     .textFieldStyle(.plain)
@@ -483,10 +483,10 @@ private struct CalendarPopoverView: View {
                     } label: {
                         Text("创建")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PanelPalette.inkContrast)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5))
+                            .background(PanelPalette.ink, in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
                 }
@@ -504,10 +504,10 @@ private struct CalendarPopoverView: View {
                     ForEach(d.matchedTags.prefix(3), id: \.self) { tag in
                         Text(tag)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(PanelPalette.ink)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .background(Color.primary.opacity(0.11), in: Capsule())
                     }
                 }
             }
@@ -629,14 +629,14 @@ private struct CalendarPopoverView: View {
                         .font(.system(size: 12, weight: (isToday || isSelected) ? .semibold : .regular))
                         .monospacedDigit()
                         .foregroundColor(
-                            isToday ? .white :
-                            isSelected ? .accentColor :
+                            isToday ? PanelPalette.inkContrast :
+                            isSelected ? PanelPalette.ink :
                             cell.isOtherMonth ? .secondary.opacity(0.35) :
                             cell.isWeekend ? .secondary : .primary
                         )
                         .frame(width: 21, height: 21)
                         .background(
-                            Circle().fill(isToday ? Color.accentColor : Color.clear)
+                            Circle().fill(isToday ? PanelPalette.ink : Color.clear)
                         )
 
                     Text(lunarText)
@@ -658,7 +658,7 @@ private struct CalendarPopoverView: View {
                 .frame(height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isSelected && !isToday ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .fill(isSelected && !isToday ? Color.primary.opacity(0.12) : Color.clear)
                 )
 
                 if let h = holiday {
@@ -747,7 +747,7 @@ private struct CalendarPopoverView: View {
             HStack(spacing: 8) {
                 Image(systemName: "calendar.badge.clock")
                     .font(.system(size: 13))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(PanelPalette.ink)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("同步系统日程与提醒事项")
                         .font(.system(size: 11.5, weight: .medium))
@@ -847,10 +847,10 @@ private struct CalendarPopoverView: View {
                     if item.isInProgress {
                         Text("进行中")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PanelPalette.inkContrast)
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
-                            .background(Color.accentColor, in: Capsule())
+                            .background(PanelPalette.ink, in: Capsule())
                     } else if item.isOverdue {
                         Text("已过期")
                             .font(.system(size: 9, weight: .semibold))
@@ -887,10 +887,10 @@ private struct CalendarPopoverView: View {
                         Text("加入")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .foregroundColor(.white)
+                    .foregroundColor(PanelPalette.inkContrast)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3.5)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    .background(PanelPalette.ink, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("打开 \(link.provider)")
@@ -1025,7 +1025,7 @@ private struct CalendarPopoverView: View {
                     if !data.settings.customMenuBarFormat.isEmpty {
                         Text("多时区预览：\(MenuBarDateFormatter.format(data.settings.customMenuBarFormat))")
                             .font(.system(size: 10.5))
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(PanelPalette.ink)
                     }
                 }
 
@@ -1247,19 +1247,19 @@ private struct CalendarPopoverView: View {
                             VStack(spacing: 1.5) {
                                 Text(sample)
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(isSelected ? .white : .primary)
+                                    .foregroundColor(isSelected ? PanelPalette.inkContrast : .primary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                                 Text(token.label)
                                     .font(.system(size: 9))
-                                    .foregroundColor(isSelected ? .white.opacity(0.85) : .secondary)
+                                    .foregroundColor(isSelected ? PanelPalette.inkContrast.opacity(0.82) : .secondary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
                             .padding(.horizontal, 4)
                             .background(
-                                isSelected ? Color.accentColor : Color.primary.opacity(0.055),
+                                isSelected ? PanelPalette.ink : Color.primary.opacity(0.055),
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                             )
                         }
@@ -1305,10 +1305,10 @@ private struct CalendarPopoverView: View {
             }
             .buttonStyle(.plain)
         }
-        .foregroundColor(.accentColor)
+        .foregroundColor(PanelPalette.ink)
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(Color.accentColor.opacity(0.14), in: Capsule())
+        .background(Color.primary.opacity(0.11), in: Capsule())
     }
 
     private func toggleToken(_ token: CalendarMenuBarToken) {

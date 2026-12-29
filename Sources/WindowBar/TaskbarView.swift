@@ -122,7 +122,7 @@ final class TaskbarView: NSView {
         (dark ? NSColor.white : .black).withAlphaComponent(dark ? 0.18 : 0.12).setFill()
         for x in separators { NSRect(x: x, y: bounds.midY - 10, width: 1, height: 20).fill() }
         if let x = marker {
-            NSColor.controlAccentColor.setFill()
+            PanelPalette.nsInk.setFill()
             NSBezierPath(roundedRect: NSRect(x: x - 1, y: 9, width: 2, height: bounds.height - 18),
                          xRadius: 1, yRadius: 1).fill()
         }
