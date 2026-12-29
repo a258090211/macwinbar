@@ -33,6 +33,7 @@ private class TrayIslandPanel: NSPanel {
     private var bottomGap: CGFloat
     var pointerChanged: ((Bool) -> Void)?
     private(set) var hasContent = false
+    private var themeObserver: NSObjectProtocol?
 
     init(display: Display) {
         barHeight = display.barHeight
@@ -49,7 +50,7 @@ private class TrayIslandPanel: NSPanel {
         isMovable = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = !strip.nativeGlass
+        hasShadow = true
         level = .floating
         animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
@@ -57,6 +58,26 @@ private class TrayIslandPanel: NSPanel {
         surface.addSubview(glass)
         surface.pointerChanged = { [weak self] inside in self?.pointerChanged?(inside) }
         contentView = surface
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyTheme()
+        }
+    }
+
+    deinit {
+        if let obs = themeObserver { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    private func applyTheme() {
+        appearance = ThemeManager.shared.themeID.nsAppearance
+        glass.needsDisplay = true
+        strip.needsDisplay = true
+        for sub in strip.subviews { sub.needsDisplay = true }
+        invalidateShadow()
     }
 
     func update(display: Display, x: CGFloat, entries: [(item: BarItem, width: CGFloat)],
@@ -136,6 +157,7 @@ class TaskbarPanel: NSPanel {
 
     private let leftIsland: TrayIslandPanel
     private let rightIsland: TrayIslandPanel
+    private var themeObserver: NSObjectProtocol?
 
     func setLauncher(_ owner: AnyObject, visible: Bool) {
         let id = ObjectIdentifier(owner)
@@ -174,6 +196,26 @@ class TaskbarPanel: NSPanel {
         rightIsland.pointerChanged = { [weak self] inside in self?.updatePresence(inside: inside) }
         leftIsland.strip.invoke = { [weak self] id, view, right in self?.strip.invoke?(id, view, right) }
         rightIsland.strip.invoke = { [weak self] id, view, right in self?.strip.invoke?(id, view, right) }
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyTheme()
+        }
+    }
+
+    deinit {
+        if let obs = themeObserver { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    private func applyTheme() {
+        appearance = ThemeManager.shared.themeID.nsAppearance
+        glass.needsDisplay = true
+        strip.needsDisplay = true
+        for sub in strip.subviews { sub.needsDisplay = true }
+        invalidateShadow()
     }
 
     override func orderFrontRegardless() {

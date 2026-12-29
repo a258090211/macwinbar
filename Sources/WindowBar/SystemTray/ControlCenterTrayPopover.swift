@@ -85,6 +85,7 @@ struct ControlCenterView: View {
     @ObservedObject var inputSource = InputSourceController.shared
     @ObservedObject var proxy = ProxyVPNController.shared
     @ObservedObject var glassSettings = GlassMaterialSettings.shared
+    @ObservedObject private var themeManager = ThemeManager.shared
     @State private var showGlassDrawer = false
     @State private var showDisplayAdvancedDrawer = false
     @State private var showAppVolumeMixer = false
@@ -1449,49 +1450,83 @@ struct ControlCenterView: View {
         }
     }
 
-    // MARK: - Glass Drawer & Footer
+    // MARK: - Theme Picker Drawer & Footer
 
     private var glassAppearanceDrawer: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("浮窗外观")
+                Text("外观主题")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.secondary)
                 Spacer()
-                ForEach(GlassAppearanceMode.allCases) { mode in
-                    PanelPillButton(
-                        title: mode.title,
-                        isActive: glassSettings.appearanceMode == mode,
-                        tint: nil,
-                        fontSize: 10,
-                        horizontalPadding: 7,
-                        verticalPadding: 2.5
-                    ) {
-                        glassSettings.appearanceMode = mode
+                Text(themeManager.themeID.displayName)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(PanelPalette.ink)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("深色哑光")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(.secondary.opacity(0.85))
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                    ForEach(WindowBarThemeID.darkThemes) { id in
+                        themeSwatchButton(id)
                     }
                 }
             }
 
-            HStack(spacing: 7) {
-                Text("通透度")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.secondary)
-                PanelCapsuleSlider(
-                    value: Binding(
-                        get: { Double(glassSettings.level) },
-                        set: { glassSettings.level = Int($0.rounded()) }
-                    ),
-                    range: 0...5,
-                    variant: .slim
-                )
-                Text(glassSettings.levelName)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.secondary)
-                    .frame(minWidth: 42, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("浅色哑光")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(.secondary.opacity(0.85))
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                    ForEach(WindowBarThemeID.lightThemes) { id in
+                        themeSwatchButton(id)
+                    }
+                }
             }
         }
         .padding(9)
         .panelCardSurface(cornerRadius: 9)
+    }
+
+    private func themeSwatchButton(_ id: WindowBarThemeID) -> some View {
+        let p = id.palette
+        let selected = themeManager.themeID == id
+        return Button {
+            themeManager.themeID = id
+        } label: {
+            HStack(spacing: 6) {
+                HStack(spacing: 2) {
+                    Circle().fill(p.base).frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(p.border, lineWidth: 0.6))
+                    Circle().fill(p.surface).frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(p.border, lineWidth: 0.6))
+                    Circle().fill(p.accent).frame(width: 8, height: 8)
+                }
+                Text(id.shortName)
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                    .foregroundColor(selected ? themeManager.palette.accent : themeManager.palette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(themeManager.palette.accent)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? themeManager.palette.accent.opacity(themeManager.palette.isDark ? 0.16 : 0.12) : themeManager.palette.elevated)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(selected ? themeManager.palette.accent : themeManager.palette.border, lineWidth: selected ? 1.1 : 0.8)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var footerBar: some View {
@@ -1501,9 +1536,9 @@ struct ControlCenterView: View {
                 DispatchQueue.main.async { onSizeMayChange() }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "sparkles.rectangle.stack")
+                    Image(systemName: "paintpalette")
                         .font(.system(size: 10.5))
-                    Text("玻璃材质")
+                    Text("外观主题")
                         .font(.system(size: 10.5, weight: .medium))
                 }
                 .foregroundColor(showGlassDrawer ? PanelPalette.ink : .secondary)

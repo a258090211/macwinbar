@@ -35,83 +35,33 @@ extension View {
 
 /// Desaturated, cohesive macOS glass palette inspired by Status Trio:
 /// 90% monochrome translucent glass + muted semantic accents only where meaning demands it.
+/// Theme-driven semantic & hardware instrument palette backed by `ThemeManager.shared`.
 enum PanelPalette {
-    /// Luminous emerald-sage (CPU / charging / healthy)
-    static let sageGreen = Color(nsColor: nsSageGreen)
-    /// Luminous glacial cyan (MEM / GPU / data)
-    static let steelBlue = Color(nsColor: nsCyan)
-    /// Refined warm amber (warning / manual fan / disk)
-    static let warmAmber = Color(nsColor: nsWarmAmber)
-    /// Clean cool silver-slate (neutral hardware track)
-    static let neutralSilver = Color(red: 0.62, green: 0.68, blue: 0.76)
-    /// Crisp coral red for critical load / low battery
-    static let softRed = Color(nsColor: nsSoftRed)
+    static var sageGreen: Color { Color(nsColor: nsSageGreen) }
+    static var steelBlue: Color { Color(nsColor: nsCyan) }
+    static var warmAmber: Color { Color(nsColor: nsWarmAmber) }
+    static var neutralSilver: Color { ThemeManager.shared.palette.textSecondary }
+    static var softRed: Color { Color(nsColor: nsSoftRed) }
 
-    /// Brand primary foreground/stroke accent (Glacial Cyan-Blue, independent of macOS theme color)
-    static let nsInk = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.30, green: 0.76, blue: 1.00, alpha: 1.0)  // #4CC2FF luminous glacial cyan
-            : NSColor(srgbRed: 0.055, green: 0.47, blue: 0.835, alpha: 1.0) // #0E78D5 crisp cerulean
-    }
+    /// Dynamic AppKit colors that always reflect the currently active `WindowBarThemeID`
+    static let nsInk = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccent }
+    static let nsInkFill = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccent }
+    static let nsInkContrast = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccentContrast }
+    static let nsSageGreen = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsGreen }
+    static let nsCyan = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsCyan }
+    static let nsTeal = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsTeal }
+    static let nsViolet = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsViolet }
+    static let nsWarmAmber = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAmber }
+    static let nsSoftRed = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsRed }
 
-    /// Brand solid-fill surface (slightly deeper in dark mode so pure white text pops cleanly)
-    static let nsInkFill = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.14, green: 0.55, blue: 0.94, alpha: 1.0)  // #248CF0
-            : NSColor(srgbRed: 0.055, green: 0.47, blue: 0.835, alpha: 1.0) // #0E78D5
-    }
-
-    /// Crisp white foreground drawn on top of solid `ink` / `inkFill` pills & circles
-    static let nsInkContrast = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-
-    /// Curated adaptive instrument colors for taskbar hardware gauges
-    static let nsSageGreen = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 1.0)  // #4ADE80
-            : NSColor(srgbRed: 0.07, green: 0.54, blue: 0.28, alpha: 1.0)  // #128A47 crisp emerald on light glass
-    }
-    static let nsCyan = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)  // #38BDF8
-            : NSColor(srgbRed: 0.05, green: 0.53, blue: 0.83, alpha: 1.0)  // #0D87D4
-    }
-    static let nsTeal = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.18, green: 0.83, blue: 0.75, alpha: 1.0)  // #2DD4BF
-            : NSColor(srgbRed: 0.05, green: 0.58, blue: 0.53, alpha: 1.0)  // #0D9488
-    }
-    static let nsViolet = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.65, green: 0.55, blue: 0.98, alpha: 1.0)  // #A78BFA
-            : NSColor(srgbRed: 0.49, green: 0.23, blue: 0.93, alpha: 1.0)  // #7C3AED
-    }
-    static let nsWarmAmber = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.98, green: 0.75, blue: 0.14, alpha: 1.0)  // #FBBF24
-            : NSColor(srgbRed: 0.85, green: 0.47, blue: 0.02, alpha: 1.0)  // #D97706
-    }
-    static let nsSoftRed = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark
-            ? NSColor(srgbRed: 0.96, green: 0.36, blue: 0.40, alpha: 1.0)  // #F55C66
-            : NSColor(srgbRed: 0.86, green: 0.21, blue: 0.27, alpha: 1.0)  // #DC3545
-    }
-
-    /// Primary WindowBar brand accent (never uses macOS system theme color)
-    static let ink = Color(nsColor: nsInk)
-    /// Solid fill variant of brand accent (for pills, circles, badges with white text)
-    static let inkFill = Color(nsColor: nsInkFill)
-    /// High-contrast white foreground on solid `ink` / `inkFill` fills
-    static let inkContrast = Color(nsColor: nsInkContrast)
-    /// Unified brand active accent token
-    static let activeAccent: Color = ink
+    /// Primary active accent (always driven by active matte theme, never macOS system theme color)
+    static var ink: Color { ThemeManager.shared.palette.accent }
+    /// Solid fill variant of active accent
+    static var inkFill: Color { ThemeManager.shared.palette.accent }
+    /// High-contrast foreground drawn on top of solid `ink` fills
+    static var inkContrast: Color { ThemeManager.shared.palette.accentContrast }
+    /// Unified active accent token
+    static var activeAccent: Color { ThemeManager.shared.palette.accent }
 }
 
 // MARK: - Panel Card Surface Strategy
@@ -146,99 +96,41 @@ struct PanelCardSurfaceModifier: ViewModifier {
     var cornerRadius: CGFloat = PanelMetrics.cardCorner
     var isHovered: Bool = false
 
-    @ObservedObject private var glassSettings = GlassMaterialSettings.shared
-    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var theme = ThemeManager.shared
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-    }
-
-    private var mode: PanelCardSurfaceMode {
-        PanelCardSurfaceMode.current(level: glassSettings.level)
     }
 
     func body(content: Content) -> some View {
         content
             .background(shape.fill(fillColor))
             .overlay {
-                shape.strokeBorder(borderColor, lineWidth: 0.75)
+                shape.strokeBorder(borderColor, lineWidth: 1.0)
                     .allowsHitTesting(false)
             }
     }
 
     private var fillColor: Color {
-        let dark = (scheme == .dark)
-
+        let p = theme.palette
         if isNeutralActive {
-            switch mode {
-            case .glass:
-                return dark
-                    ? Color.white.opacity(isHovered ? 0.26 : 0.20)
-                    : Color.white.opacity(isHovered ? 0.72 : 0.60)
-            case .material:
-                return dark
-                    ? Color.white.opacity(isHovered ? 0.22 : 0.17)
-                    : Color.black.opacity(isHovered ? 0.14 : 0.10)
-            case .solid:
-                return dark
-                    ? Color.white.opacity(isHovered ? 0.20 : 0.15)
-                    : Color.black.opacity(isHovered ? 0.13 : 0.09)
-            }
+            return isHovered ? p.surfaceHover : p.elevated
         }
-
         if isActive && tint != .clear {
-            switch mode {
-            case .glass:
-                return tint.opacity(isHovered ? (dark ? 0.36 : 0.28) : (dark ? 0.28 : 0.22))
-            case .material:
-                return tint.opacity(isHovered ? (dark ? 0.30 : 0.24) : (dark ? 0.24 : 0.18))
-            case .solid:
-                return tint.opacity(isHovered ? (dark ? 0.32 : 0.24) : (dark ? 0.26 : 0.18))
-            }
+            return tint.opacity(p.isDark ? (isHovered ? 0.26 : 0.20) : (isHovered ? 0.18 : 0.13))
         }
-
-        switch mode {
-        case .glass:
-            return dark
-                ? Color.white.opacity(isHovered ? 0.12 : 0.078)
-                : Color.white.opacity(isHovered ? 0.86 : 0.74)
-        case .material:
-            return dark
-                ? Color.white.opacity(isHovered ? 0.11 : 0.068)
-                : Color.white.opacity(isHovered ? 0.78 : 0.64)
-        case .solid:
-            if dark {
-                return isHovered
-                    ? Color(red: 0x32 / 255.0, green: 0x35 / 255.0, blue: 0x3A / 255.0)
-                    : Color(red: 0x29 / 255.0, green: 0x2B / 255.0, blue: 0x2F / 255.0)
-            } else {
-                return isHovered
-                    ? Color(red: 0xE9 / 255.0, green: 0xEB / 255.0, blue: 0xEF / 255.0)
-                    : Color(red: 0xF2 / 255.0, green: 0xF3 / 255.0, blue: 0xF5 / 255.0)
-            }
-        }
+        return isHovered ? p.surfaceHover : p.surface
     }
 
     private var borderColor: Color {
-        let dark = (scheme == .dark)
+        let p = theme.palette
         if isNeutralActive {
-            return dark ? Color.white.opacity(0.24) : Color.black.opacity(0.12)
+            return p.accent.opacity(p.isDark ? 0.45 : 0.35)
         }
         if isActive && tint != .clear {
-            return tint.opacity(dark ? 0.42 : 0.34)
+            return tint.opacity(p.isDark ? 0.55 : 0.42)
         }
-        switch mode {
-        case .glass:
-            return dark
-                ? Color.white.opacity(isHovered ? 0.18 : 0.11)
-                : Color.black.opacity(isHovered ? 0.11 : 0.07)
-        case .material:
-            return Color.primary.opacity(isHovered ? 0.13 : 0.08)
-        case .solid:
-            return dark
-                ? Color(red: 0x39 / 255.0, green: 0x3C / 255.0, blue: 0x42 / 255.0)
-                : Color(red: 0xDF / 255.0, green: 0xE2 / 255.0, blue: 0xE6 / 255.0)
-        }
+        return p.border
     }
 }
 
@@ -262,12 +154,12 @@ extension View {
 
 /// Delicate horizontal hairline separating logical sections on the glass canvas (no box-in-box clutter).
 struct PanelSectionDivider: View {
-    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var theme = ThemeManager.shared
 
     var body: some View {
         Rectangle()
-            .fill(scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
-            .frame(height: 0.75)
+            .fill(theme.palette.divider)
+            .frame(height: 1.0)
     }
 }
 
@@ -520,18 +412,13 @@ struct PanelPillButton: View {
     var expandWidth: Bool = false
     var action: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var theme = ThemeManager.shared
 
     var body: some View {
-        let dark = (scheme == .dark)
-        let activeFill: Color = {
-            let effectiveTint = tint ?? PanelPalette.ink
-            return effectiveTint.opacity(dark ? 0.24 : 0.14)
-        }()
-        let activeForeground: Color = {
-            let effectiveTint = tint ?? PanelPalette.ink
-            return dark ? Color.white : effectiveTint
-        }()
+        let p = theme.palette
+        let effectiveTint = tint ?? p.accent
+        let activeFill = effectiveTint.opacity(p.isDark ? 0.22 : 0.15)
+        let activeForeground: Color = p.isDark ? effectiveTint : effectiveTint
 
         Button(action: action) {
             HStack(spacing: 3.5) {
@@ -548,18 +435,16 @@ struct PanelPillButton: View {
             .padding(.vertical, verticalPadding)
             .background(
                 RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
-                    .fill(isActive ? activeFill : (dark ? Color.white.opacity(0.08) : Color.white.opacity(0.58)))
+                    .fill(isActive ? activeFill : p.elevated)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: PanelMetrics.pillCorner, style: .continuous)
                     .strokeBorder(
-                        isActive
-                            ? (tint ?? PanelPalette.ink).opacity(dark ? 0.40 : 0.30)
-                            : (dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)),
-                        lineWidth: 0.75
+                        isActive ? effectiveTint.opacity(p.isDark ? 0.55 : 0.40) : p.border,
+                        lineWidth: 0.9
                     )
             }
-            .foregroundColor(isActive ? activeForeground : .secondary)
+            .foregroundColor(isActive ? activeForeground : p.textSecondary)
         }
         .buttonStyle(PanelInteractiveSurfaceButtonStyle(cornerRadius: PanelMetrics.pillCorner))
     }
@@ -724,12 +609,12 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
     @Binding var selection: T
 
     @Namespace private var tabNamespace
-    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var theme = ThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered: T?
 
     var body: some View {
-        let dark = (scheme == .dark)
+        let p = theme.palette
 
         HStack(spacing: 3) {
             ForEach(items) { item in
@@ -749,27 +634,24 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
                     }
                     .foregroundColor(
                         isSelected
-                            ? PanelPalette.ink
-                            : (isHover ? .primary : .secondary)
+                            ? p.accent
+                            : (isHover ? p.textPrimary : p.textSecondary)
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(dark ? PanelPalette.ink.opacity(0.24) : Color.white.opacity(0.92))
-                                .shadow(color: dark ? .clear : Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
+                                .fill(p.elevated)
+                                .shadow(color: p.isDark ? .clear : Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(
-                                            dark ? PanelPalette.ink.opacity(0.42) : Color.black.opacity(0.06),
-                                            lineWidth: 0.75
-                                        )
+                                        .strokeBorder(p.border, lineWidth: 1.0)
                                 }
                                 .matchedGeometryEffect(id: "primaryTabPill", in: tabNamespace)
                         } else if isHover {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.primary.opacity(0.055))
+                                .fill(p.surfaceHover.opacity(0.65))
                         }
                     }
                     .contentShape(Rectangle())
@@ -783,11 +665,11 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
         .padding(3)
         .background(
             RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                .fill(dark ? Color.white.opacity(0.065) : Color.black.opacity(0.045))
+                .fill(p.surface)
         )
         .overlay {
             RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                .strokeBorder(dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), lineWidth: 0.75)
+                .strokeBorder(p.border, lineWidth: 1.0)
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: selection)

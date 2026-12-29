@@ -108,6 +108,7 @@ final class GlassPopoverPanel: NSPanel {
     private var localKeyMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var materialObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
     private var accessibilityObserver: NSObjectProtocol?
     private var currentSize = NSSize(width: 320, height: 320)
 
@@ -143,6 +144,7 @@ final class GlassPopoverPanel: NSPanel {
 
     deinit {
         if let obs = materialObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = themeObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = accessibilityObserver { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
     }
 
@@ -196,20 +198,14 @@ final class GlassPopoverPanel: NSPanel {
     }
 
     private func updateBackdrop() {
-        let settings = GlassMaterialSettings.shared
-        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        appearance = settings.appearanceMode.nsAppearance
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        // In Light mode, `.hudWindow` dims dark backdrops into muddy gray; `.popover` keeps light vibrancy crisp.
-        if !reduceTransparency && !isDark && settings.level >= 4 {
-            visualEffectView.material = .popover
-        } else {
-            visualEffectView.material = settings.effectiveVisualEffectMaterial
-        }
-        veilView.level = reduceTransparency ? 0 : settings.level
+        let palette = ThemeManager.shared.palette
+        appearance = palette.id.nsAppearance
+        visualEffectView.isHidden = true
+        rootView.layer?.cornerRadius = palette.popoverRadius
         veilView.needsDisplay = true
-        rimView?.isLiquidGlass = (!reduceTransparency && settings.level >= 4)
-        rimView?.isSolid = (reduceTransparency || settings.level <= 0)
+        rimView?.cornerRadius = palette.popoverRadius
+        rimView?.isLiquidGlass = false
+        rimView?.isSolid = true
         rimView?.needsDisplay = true
         invalidateShadow()
     }
@@ -217,6 +213,13 @@ final class GlassPopoverPanel: NSPanel {
     private func observeMaterialChanges() {
         materialObserver = NotificationCenter.default.addObserver(
             forName: GlassMaterialSettings.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateBackdrop()
+        }
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -393,8 +396,7 @@ final class GlassPopoverPanel: NSPanel {
     }
 }
 
-/// Adaptive optical luminance veil that prevents light glass from turning muddy gray over dark windows
-/// and keeps dark glass deep and crisp over bright backgrounds.
+/// Solid matte theme backdrop driven by `ThemeManager.shared.palette`.
 private final class GlassBackdropVeilView: NSView {
     var level: Int = 5
 
@@ -415,26 +417,16 @@ private final class GlassBackdropVeilView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let clamped = max(0, min(5, level))
-        let fill: NSColor
-        if isDark {
-            let alphas: [CGFloat] = [0.96, 0.84, 0.74, 0.64, 0.56, 0.46]
-            fill = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: alphas[clamped])
-        } else {
-            let alphas: [CGFloat] = [0.98, 0.90, 0.84, 0.78, 0.70, 0.62]
-            fill = NSColor(srgbRed: 0.955, green: 0.965, blue: 0.985, alpha: alphas[clamped])
-        }
-        fill.setFill()
+        ThemeManager.shared.palette.nsBase.setFill()
         bounds.fill()
     }
 }
 
-/// Non-interactive Liquid Glass Fresnel rim border + subtle top curved-glass specular sheen.
+/// Crisp 1px theme border + subtle top inner bevel for matte popovers.
 private final class GlassRimOverlayView: NSView {
-    private let cornerRadius: CGFloat
-    var isLiquidGlass: Bool = true
-    var isSolid: Bool = false
+    var cornerRadius: CGFloat
+    var isLiquidGlass: Bool = false
+    var isSolid: Bool = true
 
     init(frame: NSRect, cornerRadius: CGFloat) {
         self.cornerRadius = cornerRadius
@@ -450,70 +442,28 @@ private final class GlassRimOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-
-        if isLiquidGlass {
-            ctx.saveGState()
-            let clipPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-            ctx.addPath(clipPath)
-            ctx.clip()
-
-            let sheenTopAlpha: CGFloat = isDark ? 0.11 : 0.28
-            let sheenColors = [
-                NSColor.white.withAlphaComponent(sheenTopAlpha).cgColor,
-                NSColor.white.withAlphaComponent(0.0).cgColor
-            ] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: sheenColors, locations: [0.0, 1.0]) {
-                ctx.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: bounds.midX, y: bounds.maxY),
-                    end: CGPoint(x: bounds.midX, y: bounds.maxY - 34),
-                    options: []
-                )
-            }
-            ctx.restoreGState()
-        }
-
-        if !isSolid {
-            ctx.saveGState()
-            let insetRect = bounds.insetBy(dx: 0.75, dy: 0.75)
-            let rimPath = CGPath(roundedRect: insetRect, cornerWidth: cornerRadius - 0.75, cornerHeight: cornerRadius - 0.75, transform: nil)
-            ctx.addPath(rimPath)
-            ctx.setLineWidth(isLiquidGlass ? 1.25 : 1.0)
-            ctx.replacePathWithStrokedPath()
-            ctx.clip()
-
-            let peakAlpha: CGFloat = isDark ? (isLiquidGlass ? 0.44 : 0.24) : (isLiquidGlass ? 0.88 : 0.65)
-            let midAlpha: CGFloat = isDark ? 0.08 : 0.16
-            let tailAlpha: CGFloat = isDark ? (isLiquidGlass ? 0.26 : 0.14) : (isLiquidGlass ? 0.58 : 0.35)
-            let rimColors = [
-                NSColor.white.withAlphaComponent(peakAlpha).cgColor,
-                NSColor.white.withAlphaComponent(midAlpha).cgColor,
-                NSColor.white.withAlphaComponent(tailAlpha).cgColor
-            ] as CFArray
-            if let rimGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: rimColors, locations: [0.0, 0.5, 1.0]) {
-                ctx.drawLinearGradient(
-                    rimGrad,
-                    start: CGPoint(x: bounds.minX, y: bounds.maxY),
-                    end: CGPoint(x: bounds.maxX, y: bounds.minY),
-                    options: []
-                )
-            }
-            ctx.restoreGState()
-        }
-
+        let p = ThemeManager.shared.palette
         let outerPath = NSBezierPath(
             roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: cornerRadius - 0.5,
-            yRadius: cornerRadius - 0.5
+            xRadius: max(0, cornerRadius - 0.5),
+            yRadius: max(0, cornerRadius - 0.5)
         )
-        outerPath.lineWidth = isSolid ? 1.0 : 0.5
-        let outerStroke: NSColor = isSolid
-            ? (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.12))
-            : (isDark ? NSColor.black.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.11))
-        outerStroke.setStroke()
+        outerPath.lineWidth = 1.0
+        p.nsBorder.setStroke()
         outerPath.stroke()
+
+        if p.isDark {
+            // Subtle 0.75px top bevel highlight for crisp dark-matte elevation
+            let topInset = bounds.insetBy(dx: cornerRadius, dy: 1.25)
+            if topInset.width > 4 {
+                let bevel = NSBezierPath()
+                bevel.move(to: NSPoint(x: topInset.minX, y: bounds.maxY - 1.25))
+                bevel.line(to: NSPoint(x: topInset.maxX, y: bounds.maxY - 1.25))
+                bevel.lineWidth = 0.75
+                NSColor.white.withAlphaComponent(0.08).setStroke()
+                bevel.stroke()
+            }
+        }
     }
 }
 

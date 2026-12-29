@@ -101,6 +101,67 @@ final class GlassSurface: NSView {
     }
 }
 
+/// Solid matte themed plate replacing blurry liquid glass on bottom islands and popups.
+final class ThemeMattePlateView: NSView {
+    var cornerRadius: CGFloat {
+        didSet {
+            layer?.cornerRadius = cornerRadius
+            needsDisplay = true
+        }
+    }
+    private var themeObserver: NSObjectProtocol?
+
+    init(frame: NSRect, radius: CGFloat) {
+        self.cornerRadius = radius
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.cornerRadius = ThemeManager.shared.palette.barRadius
+            self.needsDisplay = true
+        }
+    }
+
+    deinit {
+        if let obs = themeObserver { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let p = ThemeManager.shared.palette
+        let rect = bounds
+        let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+        p.nsBase.setFill()
+        path.fill()
+
+        let strokeRect = rect.insetBy(dx: 0.5, dy: 0.5)
+        let stroke = NSBezierPath(roundedRect: strokeRect, xRadius: max(0, cornerRadius - 0.5), yRadius: max(0, cornerRadius - 0.5))
+        stroke.lineWidth = 1.0
+        p.nsBorder.setStroke()
+        stroke.stroke()
+
+        if p.isDark {
+            let topInset = rect.insetBy(dx: cornerRadius, dy: 1.25)
+            if topInset.width > 4 {
+                let bevel = NSBezierPath()
+                bevel.move(to: NSPoint(x: topInset.minX, y: rect.maxY - 1.25))
+                bevel.line(to: NSPoint(x: topInset.maxX, y: rect.maxY - 1.25))
+                bevel.lineWidth = 0.75
+                NSColor.white.withAlphaComponent(0.07).setStroke()
+                bevel.stroke()
+            }
+        }
+    }
+}
+
 enum Glass {
     static let launchpadRadius: CGFloat = 15
     static var accessible: Bool {
@@ -120,43 +181,25 @@ enum Glass {
                              to: (@convention(c) (AnyObject, Selector, Int) -> Void).self)
     }()
 
-    static var supportsDock: Bool { writer != nil }
-    static var useDock: Bool {
-        supportsDock && !accessible && !UserDefaults.standard.bool(forKey: "standardGlass")
-    }
+    static var supportsDock: Bool { false }
+    static var useDock: Bool { false }
 
     static func drawSurface(in rect: CGRect, radius: CGFloat, titles: Bool = false, native: Bool = false) {
-        if native && !accessible { return }  // The material supplies the rim and the tint.
+        let p = ThemeManager.shared.palette
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        if accessible {
-            NSColor.windowBackgroundColor.setFill()
-            path.fill()
-            NSColor.labelColor.withAlphaComponent(0.65).setStroke()
-            path.lineWidth = 2
-            path.stroke()
-            return
-        }
-        let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let shade = dark ? NSColor.black : NSColor.white
-        shade.withAlphaComponent(titles ? 0.20 : 0.075).setFill()
+        p.nsBase.setFill()
         path.fill()
-        let pixel = 1 / max(1, NSGraphicsContext.current?.cgContext.ctm.a ?? 1)
-        // Two narrow highlights. The opposing corners stay bright even on a short bar.
-        for (n, strength) in [0.62, 0.24].enumerated() {
-            let offset = CGFloat(n) * pixel
-            let rim = NSBezierPath(roundedRect: rect.insetBy(dx: offset, dy: offset),
-                                   xRadius: radius - offset, yRadius: radius - offset)
-            let inside = offset + pixel
-            rim.append(NSBezierPath(roundedRect: rect.insetBy(dx: inside, dy: inside),
-                                    xRadius: radius - inside, yRadius: radius - inside))
-            rim.windingRule = .evenOdd
-            let colors = [1.0, 0.34, 0.20, 0.38, 0.92].map { NSColor.white.withAlphaComponent(strength * $0) }
-            NSGradient(colors: colors)?.draw(in: rim, angle: -32)
-        }
+        let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5),
+                                  xRadius: max(0, radius - 0.5), yRadius: max(0, radius - 0.5))
+        border.lineWidth = 1.0
+        p.nsBorder.setStroke()
+        border.stroke()
     }
 
     static func radius(_ value: CGFloat, on view: NSView) {
-        if #available(macOS 26.0, *), let host = view as? StripGlassHost {
+        if let plate = view as? ThemeMattePlateView {
+            plate.cornerRadius = ThemeManager.shared.palette.barRadius
+        } else if #available(macOS 26.0, *), let host = view as? StripGlassHost {
             host.plate.cornerRadius = value
         } else if #available(macOS 26.0, *), let shell = view as? GlassShell {
             shell.glass.cornerRadius = value
@@ -178,29 +221,10 @@ enum Glass {
         content.autoresizingMask = [.width, .height]
         let strip = content as? TaskbarView
         strip?.nativeGlass = false
-        if #available(macOS 26.0, *) {
-            let glass = TaskGlass(frame: content.bounds)
-            glass.cornerRadius = radius
-            if let strip, useDock, let writer {
-                // Use the un-tinted system plate behind the controls. A title's
-                // own glass should not be a child of the plate it samples.
-                glass.contentView = NSView(frame: content.bounds)
-                writer(glass, variant, 3)
-                glass.adjustOptics = true
-                strip.nativeGlass = true
-                return StripGlassHost(strip: strip, plate: glass)
-            }
-            glass.style = strip == nil ? .regular : .clear
-            glass.contentView = content
-            guard strip == nil else { return glass }
-            return GlassShell(glass: glass, radius: radius)
-        }
-        let blur = NSVisualEffectView(frame: content.bounds)
-        blur.material = strip == nil ? .popover : .menu
-        blur.state = .active
-        blur.blendingMode = .behindWindow
-        clip(blur, radius: radius)
-        blur.addSubview(content)
-        return blur
+        let plateRadius = strip != nil ? ThemeManager.shared.palette.barRadius : radius
+        let plate = ThemeMattePlateView(frame: content.bounds, radius: plateRadius)
+        content.frame = plate.bounds
+        plate.addSubview(content)
+        return plate
     }
 }
