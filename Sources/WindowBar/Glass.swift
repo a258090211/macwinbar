@@ -102,11 +102,12 @@ final class GlassSurface: NSView {
 }
 
 /// Solid matte themed plate replacing blurry liquid glass on bottom islands and popups.
+/// Uses CALayer's native background + border + continuous cornerCurve so fill, clip, and 1px border
+/// share the exact same subpixel super-ellipse curve with zero corner gap.
 final class ThemeMattePlateView: NSView {
     var cornerRadius: CGFloat {
         didSet {
-            layer?.cornerRadius = cornerRadius
-            needsDisplay = true
+            applyLayerStyle()
         }
     }
     private var themeObserver: NSObjectProtocol?
@@ -115,9 +116,9 @@ final class ThemeMattePlateView: NSView {
         self.cornerRadius = radius
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = radius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
+        applyLayerStyle()
         themeObserver = NotificationCenter.default.addObserver(
             forName: ThemeManager.didChangeNotification,
             object: nil,
@@ -125,7 +126,6 @@ final class ThemeMattePlateView: NSView {
         ) { [weak self] _ in
             guard let self else { return }
             self.cornerRadius = ThemeManager.shared.palette.barRadius
-            self.needsDisplay = true
         }
     }
 
@@ -135,30 +135,15 @@ final class ThemeMattePlateView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func draw(_ dirtyRect: NSRect) {
+    private func applyLayerStyle() {
         let p = ThemeManager.shared.palette
-        let rect = bounds
-        let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
-        p.nsBase.setFill()
-        path.fill()
-
-        let strokeRect = rect.insetBy(dx: 0.5, dy: 0.5)
-        let stroke = NSBezierPath(roundedRect: strokeRect, xRadius: max(0, cornerRadius - 0.5), yRadius: max(0, cornerRadius - 0.5))
-        stroke.lineWidth = 1.0
-        p.nsBorder.setStroke()
-        stroke.stroke()
-
-        if p.isDark {
-            let topInset = rect.insetBy(dx: cornerRadius, dy: 1.25)
-            if topInset.width > 4 {
-                let bevel = NSBezierPath()
-                bevel.move(to: NSPoint(x: topInset.minX, y: rect.maxY - 1.25))
-                bevel.line(to: NSPoint(x: topInset.maxX, y: rect.maxY - 1.25))
-                bevel.lineWidth = 0.75
-                NSColor.white.withAlphaComponent(0.07).setStroke()
-                bevel.stroke()
-            }
-        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.cornerRadius = cornerRadius
+        layer?.backgroundColor = p.nsBase.cgColor
+        layer?.borderColor = p.nsBorder.cgColor
+        layer?.borderWidth = 1.0
+        CATransaction.commit()
     }
 }
 
@@ -185,6 +170,7 @@ enum Glass {
     static var useDock: Bool { false }
 
     static func drawSurface(in rect: CGRect, radius: CGFloat, titles: Bool = false, native: Bool = false) {
+        if native { return }
         let p = ThemeManager.shared.palette
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         p.nsBase.setFill()
@@ -220,7 +206,7 @@ enum Glass {
     static func wrap(_ content: NSView, radius: CGFloat) -> NSView {
         content.autoresizingMask = [.width, .height]
         let strip = content as? TaskbarView
-        strip?.nativeGlass = false
+        strip?.nativeGlass = true
         let plateRadius = strip != nil ? ThemeManager.shared.palette.barRadius : radius
         let plate = ThemeMattePlateView(frame: content.bounds, radius: plateRadius)
         content.frame = plate.bounds

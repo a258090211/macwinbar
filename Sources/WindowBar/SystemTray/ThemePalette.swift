@@ -6,10 +6,17 @@ import SwiftUI
 enum WindowBarThemeID: String, CaseIterable, Identifiable {
     case tokyoNight = "tokyo-night"
     case catppuccinMocha = "catppuccin-mocha"
+    case dracula = "dracula"
+    case nord = "nord"
+    case gruvboxDark = "gruvbox-dark"
+    case rosePine = "rose-pine"
     case obsidian = "obsidian"
     case braunDark = "braun-dark"
     case tokyoNightDay = "tokyo-night-day"
     case catppuccinLatte = "catppuccin-latte"
+    case rosePineDawn = "rose-pine-dawn"
+    case solarizedLight = "solarized-light"
+    case gruvboxLight = "gruvbox-light"
     case braunLight = "braun-light"
 
     var id: String { rawValue }
@@ -18,10 +25,17 @@ enum WindowBarThemeID: String, CaseIterable, Identifiable {
         switch self {
         case .tokyoNight: return "Tokyo Night"
         case .catppuccinMocha: return "Catppuccin Mocha"
+        case .dracula: return "Dracula"
+        case .nord: return "Nord"
+        case .gruvboxDark: return "Gruvbox Dark"
+        case .rosePine: return "Rosé Pine"
         case .obsidian: return "Obsidian"
         case .braunDark: return "Braun Dark"
         case .tokyoNightDay: return "Tokyo Night Day"
         case .catppuccinLatte: return "Catppuccin Latte"
+        case .rosePineDawn: return "Rosé Pine Dawn"
+        case .solarizedLight: return "Solarized Light"
+        case .gruvboxLight: return "Gruvbox Light"
         case .braunLight: return "Braun Light"
         }
     }
@@ -30,29 +44,36 @@ enum WindowBarThemeID: String, CaseIterable, Identifiable {
         switch self {
         case .tokyoNight: return "Tokyo Night"
         case .catppuccinMocha: return "Mocha"
+        case .dracula: return "Dracula"
+        case .nord: return "Nord"
+        case .gruvboxDark: return "Gruvbox 暗"
+        case .rosePine: return "Rosé Pine"
         case .obsidian: return "Obsidian"
         case .braunDark: return "Braun 暗"
         case .tokyoNightDay: return "Tokyo Day"
         case .catppuccinLatte: return "Latte"
+        case .rosePineDawn: return "Rosé Dawn"
+        case .solarizedLight: return "Solarized"
+        case .gruvboxLight: return "Gruvbox 浅"
         case .braunLight: return "Braun 浅"
         }
     }
 
     var isDark: Bool {
         switch self {
-        case .tokyoNight, .catppuccinMocha, .obsidian, .braunDark:
+        case .tokyoNight, .catppuccinMocha, .dracula, .nord, .gruvboxDark, .rosePine, .obsidian, .braunDark:
             return true
-        case .tokyoNightDay, .catppuccinLatte, .braunLight:
+        case .tokyoNightDay, .catppuccinLatte, .rosePineDawn, .solarizedLight, .gruvboxLight, .braunLight:
             return false
         }
     }
 
     static var darkThemes: [WindowBarThemeID] {
-        [.tokyoNight, .catppuccinMocha, .obsidian, .braunDark]
+        [.tokyoNight, .catppuccinMocha, .dracula, .nord, .gruvboxDark, .rosePine, .obsidian, .braunDark]
     }
 
     static var lightThemes: [WindowBarThemeID] {
-        [.tokyoNightDay, .catppuccinLatte, .braunLight]
+        [.tokyoNightDay, .catppuccinLatte, .rosePineDawn, .solarizedLight, .gruvboxLight, .braunLight]
     }
 
     var nsAppearance: NSAppearance? {
@@ -228,6 +249,174 @@ enum WindowBarThemeID: String, CaseIterable, Identifiable {
                 violetHex: 0x7C3AED,
                 amberHex: 0xD97706,
                 redHex: 0xDC2626
+            )
+        case .dracula:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: true,
+                popoverRadius: 14,
+                barRadius: 12,
+                baseHex: 0x282A36,
+                surfaceHex: 0x313444,
+                surfaceHoverHex: 0x3A3E52,
+                elevatedHex: 0x3C4055,
+                borderHex: 0x44475A,
+                dividerHex: 0x3B3E50,
+                textPrimaryHex: 0xF8F8F2,
+                textSecondaryHex: 0x9BA3C2,
+                accentHex: 0xBD93F9,
+                accentContrastHex: 0x1E1F29,
+                secondaryAccentHex: 0xFF79C6,
+                greenHex: 0x50FA7B,
+                cyanHex: 0x8BE9FD,
+                tealHex: 0x69F0AE,
+                violetHex: 0xBD93F9,
+                amberHex: 0xFFB86C,
+                redHex: 0xFF5555
+            )
+        case .nord:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: true,
+                popoverRadius: 14,
+                barRadius: 12,
+                baseHex: 0x2E3440,
+                surfaceHex: 0x3B4252,
+                surfaceHoverHex: 0x434C5E,
+                elevatedHex: 0x434C5E,
+                borderHex: 0x4C566A,
+                dividerHex: 0x434C5E,
+                textPrimaryHex: 0xECEFF4,
+                textSecondaryHex: 0xA3B1C6,
+                accentHex: 0x88C0D0,
+                accentContrastHex: 0x1E222A,
+                secondaryAccentHex: 0x81A1C1,
+                greenHex: 0xA3BE8C,
+                cyanHex: 0x88C0D0,
+                tealHex: 0x8FBCBB,
+                violetHex: 0xB48EAD,
+                amberHex: 0xEBCB8B,
+                redHex: 0xBF616A
+            )
+        case .gruvboxDark:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: true,
+                popoverRadius: 12,
+                barRadius: 11,
+                baseHex: 0x282828,
+                surfaceHex: 0x32302F,
+                surfaceHoverHex: 0x3C3836,
+                elevatedHex: 0x3C3836,
+                borderHex: 0x504945,
+                dividerHex: 0x3C3836,
+                textPrimaryHex: 0xEBDBB2,
+                textSecondaryHex: 0xA89984,
+                accentHex: 0xFE8019,
+                accentContrastHex: 0x1D2021,
+                secondaryAccentHex: 0xFABD2F,
+                greenHex: 0xB8BB26,
+                cyanHex: 0x83A598,
+                tealHex: 0x8EC07C,
+                violetHex: 0xD3869B,
+                amberHex: 0xFABD2F,
+                redHex: 0xFB4934
+            )
+        case .rosePine:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: true,
+                popoverRadius: 16,
+                barRadius: 13,
+                baseHex: 0x191724,
+                surfaceHex: 0x26233A,
+                surfaceHoverHex: 0x2F2B47,
+                elevatedHex: 0x312E4A,
+                borderHex: 0x403D52,
+                dividerHex: 0x2E2B42,
+                textPrimaryHex: 0xE0DEF4,
+                textSecondaryHex: 0x908CAA,
+                accentHex: 0xEBBCBA,
+                accentContrastHex: 0x191724,
+                secondaryAccentHex: 0xC4A7E7,
+                greenHex: 0x9CCFD8,
+                cyanHex: 0x9CCFD8,
+                tealHex: 0x31748F,
+                violetHex: 0xC4A7E7,
+                amberHex: 0xF6C177,
+                redHex: 0xEB6F92
+            )
+        case .rosePineDawn:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: false,
+                popoverRadius: 16,
+                barRadius: 13,
+                baseHex: 0xFAF4ED,
+                surfaceHex: 0xFFFAF3,
+                surfaceHoverHex: 0xFFFFFF,
+                elevatedHex: 0xFFFFFF,
+                borderHex: 0xDFDAD9,
+                dividerHex: 0xEAE4DC,
+                textPrimaryHex: 0x575279,
+                textSecondaryHex: 0x797593,
+                accentHex: 0xD7827E,
+                accentContrastHex: 0xFFFFFF,
+                secondaryAccentHex: 0x286983,
+                greenHex: 0x286983,
+                cyanHex: 0x56949F,
+                tealHex: 0x286983,
+                violetHex: 0x907AA9,
+                amberHex: 0xEA9D34,
+                redHex: 0xB4637A
+            )
+        case .solarizedLight:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: false,
+                popoverRadius: 12,
+                barRadius: 11,
+                baseHex: 0xFDF6E3,
+                surfaceHex: 0xEEE8D5,
+                surfaceHoverHex: 0xF6F0DF,
+                elevatedHex: 0xFFFCF2,
+                borderHex: 0xD8D0B8,
+                dividerHex: 0xE2DAC3,
+                textPrimaryHex: 0x073642,
+                textSecondaryHex: 0x586E75,
+                accentHex: 0x268BD2,
+                accentContrastHex: 0xFFFFFF,
+                secondaryAccentHex: 0x2AA198,
+                greenHex: 0x859900,
+                cyanHex: 0x2AA198,
+                tealHex: 0x2AA198,
+                violetHex: 0x6C71C4,
+                amberHex: 0xB58900,
+                redHex: 0xDC322F
+            )
+        case .gruvboxLight:
+            return WindowBarThemePalette(
+                id: self,
+                isDark: false,
+                popoverRadius: 12,
+                barRadius: 11,
+                baseHex: 0xFBF1C7,
+                surfaceHex: 0xF2E5BC,
+                surfaceHoverHex: 0xF9F0CE,
+                elevatedHex: 0xFFF9E2,
+                borderHex: 0xD5C4A1,
+                dividerHex: 0xE0D2B0,
+                textPrimaryHex: 0x3C3836,
+                textSecondaryHex: 0x665C54,
+                accentHex: 0xD65D0E,
+                accentContrastHex: 0xFFFFFF,
+                secondaryAccentHex: 0xAF3A03,
+                greenHex: 0x79740E,
+                cyanHex: 0x076678,
+                tealHex: 0x427B58,
+                violetHex: 0x8F3F71,
+                amberHex: 0xB57614,
+                redHex: 0x9D0006
             )
         }
     }

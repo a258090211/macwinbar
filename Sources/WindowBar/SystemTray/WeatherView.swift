@@ -920,8 +920,7 @@ struct WeatherPanelView: View {
     private var footerBar: some View {
         HStack {
             Toggle("状态栏显示温度", isOn: $weather.settings.showTempInStatusBar)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+                .toggleStyle(ThemedSwitchToggleStyle())
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
             Spacer()

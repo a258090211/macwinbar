@@ -973,8 +973,7 @@ struct ControlCenterView: View {
                         get: { wifi.isPoweredOn },
                         set: { wifi.setPower($0) }
                     ))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .toggleStyle(ThemedSwitchToggleStyle())
                     .labelsHidden()
                 }
 
@@ -1101,8 +1100,7 @@ struct ControlCenterView: View {
                         get: { bluetooth.isPoweredOn },
                         set: { bluetooth.setPower($0) }
                     ))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .toggleStyle(ThemedSwitchToggleStyle())
                     .labelsHidden()
                 }
 
@@ -1290,17 +1288,13 @@ struct ControlCenterView: View {
 
             // Mode Picker (Rule / Global / Direct)
             if proxy.apiConnected {
-                Picker("", selection: Binding(
-                    get: { proxy.mode },
-                    set: { proxy.setMode($0) }
-                )) {
-                    ForEach(ProxyRunMode.allCases) { m in
-                        Text(m.label).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .labelsHidden()
+                PanelSegmentedBar(
+                    options: ProxyRunMode.allCases.map { ($0, $0.label) },
+                    selection: Binding(
+                        get: { proxy.mode },
+                        set: { proxy.setMode($0) }
+                    )
+                )
             }
 
             // Custom Loopback API Config Drawer

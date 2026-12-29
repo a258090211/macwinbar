@@ -36,23 +36,25 @@ extension View {
 /// Desaturated, cohesive macOS glass palette inspired by Status Trio:
 /// 90% monochrome translucent glass + muted semantic accents only where meaning demands it.
 /// Theme-driven semantic & hardware instrument palette backed by `ThemeManager.shared`.
+/// Uses computed properties (never `NSColor(name: nil)` dynamic providers) so switching between two
+/// themes with the same NSAppearance (e.g. Tokyo Night Day -> Braun Light) never serves stale cached colors.
 enum PanelPalette {
-    static var sageGreen: Color { Color(nsColor: nsSageGreen) }
-    static var steelBlue: Color { Color(nsColor: nsCyan) }
-    static var warmAmber: Color { Color(nsColor: nsWarmAmber) }
+    static var sageGreen: Color { ThemeManager.shared.palette.green }
+    static var steelBlue: Color { ThemeManager.shared.palette.cyan }
+    static var warmAmber: Color { ThemeManager.shared.palette.amber }
     static var neutralSilver: Color { ThemeManager.shared.palette.textSecondary }
-    static var softRed: Color { Color(nsColor: nsSoftRed) }
+    static var softRed: Color { ThemeManager.shared.palette.red }
 
-    /// Dynamic AppKit colors that always reflect the currently active `WindowBarThemeID`
-    static let nsInk = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccent }
-    static let nsInkFill = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccent }
-    static let nsInkContrast = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAccentContrast }
-    static let nsSageGreen = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsGreen }
-    static let nsCyan = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsCyan }
-    static let nsTeal = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsTeal }
-    static let nsViolet = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsViolet }
-    static let nsWarmAmber = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsAmber }
-    static let nsSoftRed = NSColor(name: nil) { _ in ThemeManager.shared.palette.nsRed }
+    /// Concrete AppKit colors computed live from the currently active `WindowBarThemeID`
+    static var nsInk: NSColor { ThemeManager.shared.palette.nsAccent }
+    static var nsInkFill: NSColor { ThemeManager.shared.palette.nsAccent }
+    static var nsInkContrast: NSColor { ThemeManager.shared.palette.nsAccentContrast }
+    static var nsSageGreen: NSColor { ThemeManager.shared.palette.nsGreen }
+    static var nsCyan: NSColor { ThemeManager.shared.palette.nsCyan }
+    static var nsTeal: NSColor { ThemeManager.shared.palette.nsTeal }
+    static var nsViolet: NSColor { ThemeManager.shared.palette.nsViolet }
+    static var nsWarmAmber: NSColor { ThemeManager.shared.palette.nsAmber }
+    static var nsSoftRed: NSColor { ThemeManager.shared.palette.nsRed }
 
     /// Primary active accent (always driven by active matte theme, never macOS system theme color)
     static var ink: Color { ThemeManager.shared.palette.accent }
@@ -642,11 +644,10 @@ struct PanelPrimaryTabBar<T: Hashable>: View {
                     .background {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(p.elevated)
-                                .shadow(color: p.isDark ? .clear : Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
+                                .fill(p.accent.opacity(p.isDark ? 0.22 : 0.14))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(p.border, lineWidth: 1.0)
+                                        .strokeBorder(p.accent.opacity(p.isDark ? 0.55 : 0.40), lineWidth: 1.0)
                                 }
                                 .matchedGeometryEffect(id: "primaryTabPill", in: tabNamespace)
                         } else if isHover {
@@ -689,12 +690,12 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
     @Binding var selection: T
 
     @Namespace private var underlineNamespace
-    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var theme = ThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered: T?
 
     var body: some View {
-        let dark = (scheme == .dark)
+        let p = theme.palette
 
         VStack(spacing: 0) {
             HStack(spacing: 2) {
@@ -711,8 +712,8 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
                                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                 .foregroundColor(
                                     isSelected
-                                        ? PanelPalette.ink
-                                        : (isHover ? .primary : .secondary)
+                                        ? p.accent
+                                        : (isHover ? p.textPrimary : p.textSecondary)
                                 )
                                 .lineLimit(1)
 
@@ -720,8 +721,8 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
                                 Color.clear.frame(height: 2)
                                 if isSelected {
                                     Capsule(style: .continuous)
-                                        .fill(PanelPalette.ink)
-                                        .frame(width: 22, height: 2)
+                                        .fill(p.accent)
+                                        .frame(width: 24, height: 2)
                                         .matchedGeometryEffect(id: "secondaryUnderline", in: underlineNamespace)
                                 }
                             }
@@ -730,7 +731,7 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
                         .padding(.top, 3)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isHover && !isSelected ? Color.primary.opacity(0.045) : Color.clear)
+                                .fill(isHover && !isSelected ? p.surfaceHover.opacity(0.6) : Color.clear)
                         )
                         .contentShape(Rectangle())
                     }
@@ -742,9 +743,105 @@ struct PanelSecondaryTabBar<T: Hashable>: View {
             }
 
             Rectangle()
-                .fill(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
-                .frame(height: 0.75)
+                .fill(p.divider)
+                .frame(height: 1.0)
         }
         .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.88), value: selection)
+    }
+}
+
+// MARK: - Theme-Colored Switch & Segmented Controls (Zero macOS System Accent Leakage)
+
+struct ThemedSwitchToggleStyle: ToggleStyle {
+    var compact: Bool = true
+    @ObservedObject private var theme = ThemeManager.shared
+
+    func makeBody(configuration: Configuration) -> some View {
+        let p = theme.palette
+        let w: CGFloat = compact ? 28 : 34
+        let h: CGFloat = compact ? 16 : 19
+        let knob: CGFloat = h - 4
+
+        HStack(spacing: 8) {
+            configuration.label
+            Button {
+                withAnimation(.spring(response: 0.20, dampingFraction: 0.82)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule(style: .continuous)
+                        .fill(configuration.isOn ? p.accent : p.elevated)
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(configuration.isOn ? p.accent : p.border, lineWidth: 1.0)
+                        }
+                        .frame(width: w, height: h)
+
+                    Circle()
+                        .fill(configuration.isOn ? p.accentContrast : p.textSecondary.opacity(0.85))
+                        .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 0.5)
+                        .frame(width: knob, height: knob)
+                        .padding(2)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+struct PanelSegmentedBar<T: Hashable>: View {
+    let options: [(value: T, label: String)]
+    @Binding var selection: T
+    @ObservedObject private var theme = ThemeManager.shared
+
+    var body: some View {
+        let p = theme.palette
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                let selected = selection == opt.value
+                Button {
+                    selection = opt.value
+                } label: {
+                    Text(opt.label)
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundColor(selected ? p.accentContrast : p.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? p.accent : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(p.elevated)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(p.border, lineWidth: 0.9)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct PanelThemeRootModifier: ViewModifier {
+    @ObservedObject private var theme = ThemeManager.shared
+
+    func body(content: Content) -> some View {
+        content
+            .tint(theme.palette.accent)
+            .toggleStyle(ThemedSwitchToggleStyle())
+    }
+}
+
+extension View {
+    func panelThemed() -> some View {
+        modifier(PanelThemeRootModifier())
     }
 }

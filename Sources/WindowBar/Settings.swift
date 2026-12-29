@@ -199,7 +199,7 @@ private struct SettingsView: View {
                 }
                 .id(model.page)
                 .formStyle(.grouped)
-                .toggleStyle(.switch)
+                .toggleStyle(ThemedSwitchToggleStyle(compact: false))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

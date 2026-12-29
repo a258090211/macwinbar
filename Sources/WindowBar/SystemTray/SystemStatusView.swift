@@ -257,18 +257,23 @@ struct SystemStatusPopoverView: View {
             }
 
             HStack(spacing: 8) {
-                Picker("", selection: $store.config.stackedMenuBar) {
-                    Text("双行紧凑").tag(true)
-                    Text("单行").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .labelsHidden()
+                PanelSegmentedBar(
+                    options: [(true, "双行紧凑"), (false, "单行")],
+                    selection: $store.config.stackedMenuBar
+                )
+                .frame(maxWidth: 132)
 
-                Toggle("图形", isOn: $store.config.graphicalBar)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .font(.system(size: 10.5, weight: .medium))
+                PanelPillButton(
+                    title: "图形",
+                    isActive: store.config.graphicalBar,
+                    fontSize: 10,
+                    horizontalPadding: 7,
+                    verticalPadding: 3.5
+                ) {
+                    store.config.graphicalBar.toggle()
+                }
+
+                Spacer(minLength: 0)
 
                 Picker("", selection: $store.config.refreshInterval) {
                     Text("1s").tag(1.0)

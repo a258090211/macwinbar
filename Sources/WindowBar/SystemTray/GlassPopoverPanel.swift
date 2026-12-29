@@ -201,8 +201,15 @@ final class GlassPopoverPanel: NSPanel {
         let palette = ThemeManager.shared.palette
         appearance = palette.id.nsAppearance
         visualEffectView.isHidden = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         rootView.layer?.cornerRadius = palette.popoverRadius
-        veilView.needsDisplay = true
+        rootView.layer?.cornerCurve = .continuous
+        rootView.layer?.backgroundColor = palette.nsBase.cgColor
+        rootView.layer?.borderColor = palette.nsBorder.cgColor
+        rootView.layer?.borderWidth = 1.0
+        CATransaction.commit()
+        veilView.isHidden = true
         rimView?.cornerRadius = palette.popoverRadius
         rimView?.isLiquidGlass = false
         rimView?.isSolid = true
@@ -443,17 +450,8 @@ private final class GlassRimOverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let p = ThemeManager.shared.palette
-        let outerPath = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: max(0, cornerRadius - 0.5),
-            yRadius: max(0, cornerRadius - 0.5)
-        )
-        outerPath.lineWidth = 1.0
-        p.nsBorder.setStroke()
-        outerPath.stroke()
-
+        // Outer 1px border is rendered by rootView.layer with continuous cornerCurve so fill & border match identically.
         if p.isDark {
-            // Subtle 0.75px top bevel highlight for crisp dark-matte elevation
             let topInset = bounds.insetBy(dx: cornerRadius, dy: 1.25)
             if topInset.width > 4 {
                 let bevel = NSBezierPath()

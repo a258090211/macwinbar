@@ -1012,7 +1012,7 @@ private struct CalendarPopoverView: View {
                     Toggle("会议开始前 1 分钟全屏防错过提醒", isOn: $data.settings.enableFullscreenAlert)
                 }
                 .font(.system(size: 12))
-                .toggleStyle(.switch)
+                .toggleStyle(ThemedSwitchToggleStyle())
                 .controlSize(.small)
 
                 VStack(alignment: .leading, spacing: 5) {
