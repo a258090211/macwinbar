@@ -853,7 +853,7 @@ final class NowPlayingEngine: ObservableObject {
         guard !started else { return }
         started = true
         let t = DispatchSource.makeTimerSource(queue: pollQueue)
-        t.schedule(deadline: .now() + 0.5, repeating: .seconds(2), leeway: .milliseconds(300))
+        t.schedule(deadline: .now() + 0.4, repeating: .milliseconds(1200), leeway: .milliseconds(200))
         t.setEventHandler { [weak self] in
             self?.pollTick()
         }
@@ -892,7 +892,12 @@ final class NowPlayingEngine: ObservableObject {
         guard !isSleeping else { return }
 
         let fromMR = queryMediaRemote()
-        if let fromMR, fromMR.isActive, fromMR.isPlaying {
+        let isQQMediaRemote = (fromMR?.bundleIdentifier == "com.tencent.QQMusicMac")
+
+        // For non-QQ players (Apple Music, Spotify, browsers, etc.), MediaRemote is authoritative when playing.
+        // QQ Music macOS frequently leaves stale track metadata stuck in MediaRemote after skipping/pausing,
+        // so always verify QQ Music against its live AX playback bar first.
+        if let fromMR, !isQQMediaRemote, fromMR.isActive, fromMR.isPlaying {
             publish(fromMR)
             return
         }
@@ -901,20 +906,30 @@ final class NowPlayingEngine: ObservableObject {
         let runningBundleIDs = Set(running.compactMap(\.bundleIdentifier))
 
         if runningBundleIDs.contains("com.apple.Music"), let music = queryAppleMusic() {
-            if music.isPlaying || fromMR == nil {
+            if music.isPlaying || fromMR == nil || isQQMediaRemote {
                 publish(music)
                 return
             }
         }
         if runningBundleIDs.contains("com.spotify.client"), let spotify = querySpotify() {
-            if spotify.isPlaying || fromMR == nil {
+            if spotify.isPlaying || fromMR == nil || isQQMediaRemote {
                 publish(spotify)
                 return
             }
         }
         if let qqApp = running.first(where: { $0.bundleIdentifier == "com.tencent.QQMusicMac" }) {
-            let qqState = queryQQMusic(pid: qqApp.processIdentifier)
-            if qqState.isPlaying || fromMR == nil {
+            var qqState = queryQQMusic(pid: qqApp.processIdentifier)
+            // Borrow artwork/timing from MediaRemote ONLY when it actually matches QQ Music's live track.
+            if let fromMR, isQQMediaRemote,
+               !qqState.title.isEmpty,
+               QQMusicParser.titleMatches(target: qqState.title, candidate: fromMR.title) {
+                if qqState.artworkData == nil { qqState.artworkData = fromMR.artworkData }
+                if qqState.duration <= 1, fromMR.duration > 1 {
+                    qqState.duration = fromMR.duration
+                    qqState.position = fromMR.position
+                }
+            }
+            if qqState.isPlaying || fromMR == nil || isQQMediaRemote {
                 publish(qqState)
                 return
             }

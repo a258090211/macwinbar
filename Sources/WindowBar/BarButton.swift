@@ -235,18 +235,31 @@ final class BarButton: NSButton {
         updateAIPulseLayer()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutAIPulseLayer()
+        if item.id == .nowPlaying { syncLyricMarquee() }
+    }
+
     override func layout() {
         super.layout()
         layoutAIPulseLayer()
         if item.id == .nowPlaying { syncLyricMarquee() }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopLyricMarquee()
+        } else if item.id == .nowPlaying {
+            syncLyricMarquee()
+        }
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             stopLyricMarquee()
-        } else if item.id == .nowPlaying {
-            DispatchQueue.main.async { [weak self] in self?.syncLyricMarquee() }
         }
     }
 
@@ -308,9 +321,9 @@ final class BarButton: NSButton {
             stopLyricMarquee()
             return
         }
-        let speed: Double = 34.0
-        let leadPause: Double = 0.65
-        let endPause: Double = 1.10
+        let speed: Double = 38.0
+        let leadPause: Double = 0.45
+        let endPause: Double = 0.90
         let travel = Double(marqueeOverflow) / speed
         let cycle = leadPause + travel + endPause
         let elapsed = (CACurrentMediaTime() - marqueeStartTime).truncatingRemainder(dividingBy: cycle)
