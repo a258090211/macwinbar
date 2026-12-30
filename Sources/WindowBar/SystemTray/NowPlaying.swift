@@ -919,11 +919,17 @@ final class NowPlayingEngine: ObservableObject {
         }
         if let qqApp = running.first(where: { $0.bundleIdentifier == "com.tencent.QQMusicMac" }) {
             let qqQuery = queryQQMusic(pid: qqApp.processIdentifier)
-            let reconciled = QQMusicParser.reconcile(qq: qqQuery, mediaRemote: fromMR, lastTrack: lastQQTrack)
+            let allowUnattributedMR = (fromMR != nil && fromMR?.bundleIdentifier == nil)
+            let reconciled = QQMusicParser.reconcile(
+                qq: qqQuery,
+                mediaRemote: fromMR,
+                lastTrack: lastQQTrack,
+                allowUnattributedMR: allowUnattributedMR
+            )
             if let track = reconciled.updatedLastTrack {
                 lastQQTrack = track
             }
-            if reconciled.state.isPlaying || fromMR == nil || isQQMediaRemote {
+            if reconciled.state.isPlaying || fromMR == nil || isQQMediaRemote || allowUnattributedMR {
                 publish(reconciled.state)
                 return
             }
@@ -1143,7 +1149,7 @@ final class NowPlayingEngine: ObservableObject {
                 pid = p
                 pidSem.signal()
             }
-            if pidSem.wait(timeout: .now() + 0.15) == .success, pid > 0,
+            if pidSem.wait(timeout: .now() + 0.25) == .success, pid > 0,
                let app = NSRunningApplication(processIdentifier: pid) {
                 resolvedAppName = app.localizedName ?? resolvedAppName
                 resolvedBundleID = app.bundleIdentifier
@@ -1232,7 +1238,8 @@ final class NowPlayingEngine: ObservableObject {
         let appEl = AXUIElementCreateApplication(pid)
         var title = ""
         var artist = ""
-        var isPlaying = AppVolumeController.shared.sessions.first(where: { $0.id == pid })?.isRunningOutput ?? false
+        let isCoreAudioActive = AppVolumeController.isProcessRunningOutput(pid: pid)
+        var isPlaying = isCoreAudioActive
         var hasDefinitivePlayState = false
         var position: Double = 0
         var duration: Double = 0
@@ -1321,7 +1328,8 @@ final class NowPlayingEngine: ObservableObject {
         return QQMusicQueryResult(
             state: state,
             hasLiveTrack: !title.isEmpty,
-            hasDefinitivePlayState: hasDefinitivePlayState
+            hasDefinitivePlayState: hasDefinitivePlayState,
+            isCoreAudioActive: isCoreAudioActive
         )
     }
 
@@ -2223,14 +2231,16 @@ enum QQMusicParser {
     static func reconcile(
         qq: QQMusicQueryResult,
         mediaRemote: NowPlayingState?,
-        lastTrack: (title: String, artist: String)?
+        lastTrack: (title: String, artist: String)?,
+        allowUnattributedMR: Bool = false
     ) -> (state: NowPlayingState, updatedLastTrack: (title: String, artist: String)?) {
         let validQQMR: NowPlayingState? = {
             guard let mr = mediaRemote,
-                  mr.bundleIdentifier == "com.tencent.QQMusicMac",
                   !mr.title.isEmpty,
                   mr.title != "QQ音乐" else { return nil }
-            return mr
+            if mr.bundleIdentifier == "com.tencent.QQMusicMac" { return mr }
+            if allowUnattributedMR && mr.bundleIdentifier == nil { return mr }
+            return nil
         }()
 
         // 1. Live AX/CGWindow track is authoritative (protects against stale QQ Music MediaRemote cache).
@@ -2246,19 +2256,21 @@ enum QQMusicParser {
             return (merged, (merged.title, merged.artist))
         }
 
-        // 2. AX has no visible window (hidden/closed to background/other Space): fall back to valid QQ MediaRemote.
+        // 2. AX has no visible window (closed to background/minimized/other Space): fall back to valid QQ MediaRemote.
+        // Do NOT let a potentially stale background AXMenuBar overwrite MediaRemote's isPlaying=true to false.
         if let mr = validQQMR {
             var merged = mr
             merged.appName = "QQ音乐"
             merged.bundleIdentifier = "com.tencent.QQMusicMac"
-            if qq.hasDefinitivePlayState {
-                merged.isPlaying = qq.state.isPlaying
-            }
+            merged.isPlaying = mr.isPlaying || qq.isCoreAudioActive
             return (merged, (merged.title, merged.artist))
         }
 
         // 3. Neither live AX nor valid QQ MediaRemote is available: use last known track or placeholder.
         var merged = qq.state
+        if qq.isCoreAudioActive {
+            merged.isPlaying = true
+        }
         if let prev = lastTrack, !prev.title.isEmpty {
             merged.title = prev.title
             merged.artist = prev.artist
@@ -2273,4 +2285,5 @@ struct QQMusicQueryResult {
     var state: NowPlayingState
     var hasLiveTrack: Bool
     var hasDefinitivePlayState: Bool
+    var isCoreAudioActive: Bool = false
 }

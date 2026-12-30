@@ -280,8 +280,9 @@ final class BarButton: NSButton {
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let sub = item.traySubtitle, !sub.isEmpty,
               bounds.width > 44 else {
-            marqueeText = item.traySubtitle ?? ""
+            marqueeText = ""
             marqueeOverflow = 0
+            marqueeStartTime = 0
             stopLyricMarquee()
             return
         }
@@ -293,14 +294,15 @@ final class BarButton: NSButton {
         let fullW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width)
         let overflow = fullW - textW
 
-        guard overflow > 2 else {
-            marqueeText = sub
+        guard overflow > 1 else {
+            marqueeText = ""
             marqueeOverflow = 0
+            marqueeStartTime = 0
             stopLyricMarquee()
             return
         }
 
-        if marqueeText != sub {
+        if marqueeText != sub || marqueeTimer == nil {
             marqueeText = sub
             marqueeOffset = 0
             marqueeStartTime = CACurrentMediaTime()
@@ -321,9 +323,9 @@ final class BarButton: NSButton {
             stopLyricMarquee()
             return
         }
-        let speed: Double = 38.0
-        let leadPause: Double = 0.45
-        let endPause: Double = 0.90
+        let speed: Double = 42.0
+        let leadPause: Double = 0.35
+        let endPause: Double = 0.80
         let travel = Double(marqueeOverflow) / speed
         let cycle = leadPause + travel + endPause
         let elapsed = (CACurrentMediaTime() - marqueeStartTime).truncatingRemainder(dividingBy: cycle)

@@ -359,4 +359,68 @@ final class SystemTrayTests: XCTestCase {
         XCTAssertTrue(res.state.isPlaying)
         XCTAssertEqual(res.updatedLastTrack?.title, "New Song")
     }
+
+    func testQQMusicReconcileDoesNotLetStaleBackgroundMenuOverrideMediaRemotePlaying() {
+        let staleMenuAX = NowPlayingState(
+            isActive: true,
+            isPlaying: false,
+            title: "",
+            artist: "",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let liveMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Gasoline",
+            artist: "Halsey",
+            album: "BADLANDS",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 199,
+            position: 42,
+            artworkData: nil
+        )
+        // Window closed via red X -> AXMenuBar lags behind and reports isPlaying=false, while MediaRemote is playing.
+        let query = QQMusicQueryResult(state: staleMenuAX, hasLiveTrack: false, hasDefinitivePlayState: true, isCoreAudioActive: true)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: liveMR, lastTrack: nil)
+        XCTAssertEqual(res.state.title, "Gasoline")
+        XCTAssertTrue(res.state.isPlaying)
+    }
+
+    func testQQMusicReconcileAllowsUnattributedMediaRemoteWhenPIDTimedOut() {
+        let emptyAX = NowPlayingState(
+            isActive: true,
+            isPlaying: false,
+            title: "",
+            artist: "",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let unattributedMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Blank Space",
+            artist: "Tiffany Alvord",
+            album: "",
+            appName: "正在播放",
+            bundleIdentifier: nil,
+            duration: 215,
+            position: 18,
+            artworkData: nil
+        )
+        let query = QQMusicQueryResult(state: emptyAX, hasLiveTrack: false, hasDefinitivePlayState: false)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: unattributedMR, lastTrack: nil, allowUnattributedMR: true)
+        XCTAssertEqual(res.state.title, "Blank Space")
+        XCTAssertEqual(res.state.bundleIdentifier, "com.tencent.QQMusicMac")
+        XCTAssertTrue(res.state.isPlaying)
+    }
 }

@@ -410,6 +410,16 @@ final class AppVolumeController: ObservableObject {
 
     // MARK: - CoreAudio Process Object Enumeration
 
+    static func isProcessRunningOutput(pid: pid_t) -> Bool {
+        guard pid > 0 else { return false }
+        for obj in listAudioProcessObjects() {
+            if readPID(obj) == pid, readIsRunningOutput(obj) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func listAudioProcessObjects() -> [AudioObjectID] {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,

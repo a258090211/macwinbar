@@ -2277,15 +2277,9 @@ private extension AppDelegate {
             trayAccentPositive: accentSubtitle
         )
 
-        let titleFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        let subFont = NSFont.systemFont(ofSize: 9.5, weight: .medium)
-        let topW = ceil((topTitle as NSString).size(withAttributes: [.font: titleFont]).width)
-        let botW = ceil((subtitle as NSString).size(withAttributes: [.font: subFont]).width)
-        let textW = max(topW, botW)
-        let chromeW: CGFloat = 42
-        let minW: CGFloat = 132
-        let maxW: CGFloat = 220
-        let infoWidth = min(maxW, max(minW, textW + chromeW))
+        // Fixed capsule width keeps playback controls stationary across lyric lines
+        // and ensures overflowing lyrics reliably trigger smooth marquee scrolling.
+        let infoWidth: CGFloat = 172
 
         let ctrlW: CGFloat = 23
         let playW: CGFloat = 25
