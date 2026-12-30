@@ -918,19 +918,13 @@ final class NowPlayingEngine: ObservableObject {
             }
         }
         if let qqApp = running.first(where: { $0.bundleIdentifier == "com.tencent.QQMusicMac" }) {
-            var qqState = queryQQMusic(pid: qqApp.processIdentifier)
-            // Borrow artwork/timing from MediaRemote ONLY when it actually matches QQ Music's live track.
-            if let fromMR, isQQMediaRemote,
-               !qqState.title.isEmpty,
-               QQMusicParser.titleMatches(target: qqState.title, candidate: fromMR.title) {
-                if qqState.artworkData == nil { qqState.artworkData = fromMR.artworkData }
-                if qqState.duration <= 1, fromMR.duration > 1 {
-                    qqState.duration = fromMR.duration
-                    qqState.position = fromMR.position
-                }
+            let qqQuery = queryQQMusic(pid: qqApp.processIdentifier)
+            let reconciled = QQMusicParser.reconcile(qq: qqQuery, mediaRemote: fromMR, lastTrack: lastQQTrack)
+            if let track = reconciled.updatedLastTrack {
+                lastQQTrack = track
             }
-            if qqState.isPlaying || fromMR == nil || isQQMediaRemote {
-                publish(qqState)
+            if reconciled.state.isPlaying || fromMR == nil || isQQMediaRemote {
+                publish(reconciled.state)
                 return
             }
         }
@@ -1234,17 +1228,19 @@ final class NowPlayingEngine: ObservableObject {
 
     // MARK: - Native QQ Music Adapter (AXUIElement + Menu Bar + CoreAudio)
 
-    private func queryQQMusic(pid: pid_t) -> NowPlayingState {
+    private func queryQQMusic(pid: pid_t) -> QQMusicQueryResult {
         let appEl = AXUIElementCreateApplication(pid)
         var title = ""
         var artist = ""
         var isPlaying = AppVolumeController.shared.sessions.first(where: { $0.id == pid })?.isRunningOutput ?? false
+        var hasDefinitivePlayState = false
         var position: Double = 0
         var duration: Double = 0
 
         // 1. Check QQ Music menu bar ("控制" -> "暂停" means currently playing, "播放" means paused)
         if let menuPlaying = Self.axDetectMenuPlayingState(appEl: appEl) {
             isPlaying = menuPlaying
+            hasDefinitivePlayState = true
         }
 
         // 2. Inspect all QQ Music windows (main AXStandardWindow may not be at index 0)
@@ -1260,6 +1256,7 @@ final class NowPlayingEngine: ObservableObject {
                     }
                     if let barPlaying = barInfo.isPlaying {
                         isPlaying = barPlaying
+                        hasDefinitivePlayState = true
                     }
                     if let pair = barInfo.timePair {
                         position = pair.position
@@ -1280,6 +1277,7 @@ final class NowPlayingEngine: ObservableObject {
                 let collected = Self.axCollectPlaybackInfo(root: mainWin, maxNodes: 260)
                 if let btnPlaying = collected.isPlaying {
                     isPlaying = btnPlaying
+                    hasDefinitivePlayState = true
                 }
                 if let pair = QQMusicParser.parseTimePair(from: collected.texts) {
                     position = pair.position
@@ -1308,17 +1306,10 @@ final class NowPlayingEngine: ObservableObject {
             }
         }
 
-        if !title.isEmpty {
-            lastQQTrack = (title, artist)
-        } else if let prev = lastQQTrack {
-            title = prev.title
-            artist = prev.artist
-        }
-
-        return NowPlayingState(
+        let state = NowPlayingState(
             isActive: true,
             isPlaying: isPlaying,
-            title: title.isEmpty ? "QQ音乐" : title,
+            title: title,
             artist: artist,
             album: "",
             appName: "QQ音乐",
@@ -1326,6 +1317,11 @@ final class NowPlayingEngine: ObservableObject {
             duration: duration,
             position: position,
             artworkData: nil
+        )
+        return QQMusicQueryResult(
+            state: state,
+            hasLiveTrack: !title.isEmpty,
+            hasDefinitivePlayState: hasDefinitivePlayState
         )
     }
 
@@ -2222,4 +2218,59 @@ enum QQMusicParser {
         }
         return nil
     }
+
+    /// Reconciles live QQ Music AX query results with MediaRemote and cached track fallback.
+    static func reconcile(
+        qq: QQMusicQueryResult,
+        mediaRemote: NowPlayingState?,
+        lastTrack: (title: String, artist: String)?
+    ) -> (state: NowPlayingState, updatedLastTrack: (title: String, artist: String)?) {
+        let validQQMR: NowPlayingState? = {
+            guard let mr = mediaRemote,
+                  mr.bundleIdentifier == "com.tencent.QQMusicMac",
+                  !mr.title.isEmpty,
+                  mr.title != "QQ音乐" else { return nil }
+            return mr
+        }()
+
+        // 1. Live AX/CGWindow track is authoritative (protects against stale QQ Music MediaRemote cache).
+        if qq.hasLiveTrack {
+            var merged = qq.state
+            if let mr = validQQMR, titleMatches(target: merged.title, candidate: mr.title) {
+                if merged.artworkData == nil { merged.artworkData = mr.artworkData }
+                if merged.duration <= 1, mr.duration > 1 {
+                    merged.duration = mr.duration
+                    merged.position = mr.position
+                }
+            }
+            return (merged, (merged.title, merged.artist))
+        }
+
+        // 2. AX has no visible window (hidden/closed to background/other Space): fall back to valid QQ MediaRemote.
+        if let mr = validQQMR {
+            var merged = mr
+            merged.appName = "QQ音乐"
+            merged.bundleIdentifier = "com.tencent.QQMusicMac"
+            if qq.hasDefinitivePlayState {
+                merged.isPlaying = qq.state.isPlaying
+            }
+            return (merged, (merged.title, merged.artist))
+        }
+
+        // 3. Neither live AX nor valid QQ MediaRemote is available: use last known track or placeholder.
+        var merged = qq.state
+        if let prev = lastTrack, !prev.title.isEmpty {
+            merged.title = prev.title
+            merged.artist = prev.artist
+        } else {
+            merged.title = "QQ音乐"
+        }
+        return (merged, lastTrack)
+    }
+}
+
+struct QQMusicQueryResult {
+    var state: NowPlayingState
+    var hasLiveTrack: Bool
+    var hasDefinitivePlayState: Bool
 }

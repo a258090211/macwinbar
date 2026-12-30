@@ -225,4 +225,138 @@ final class SystemTrayTests: XCTestCase {
         XCTAssertEqual(agyWins[2].label, "Claude/GPT · 周额度")
         XCTAssertEqual(Int(round(agyWins[2].remainingPercent)), 100)
     }
+
+    func testQQMusicReconcilePrefersLiveAXOverStaleMediaRemote() {
+        let axState = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Blank Space",
+            artist: "Tiffany Alvord",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let staleMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Habits",
+            artist: "Tove Lo",
+            album: "Queen of the Clouds",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 209,
+            position: 45,
+            artworkData: Data([0xAA, 0xBB])
+        )
+        let query = QQMusicQueryResult(state: axState, hasLiveTrack: true, hasDefinitivePlayState: true)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: staleMR, lastTrack: ("Habits", "Tove Lo"))
+        XCTAssertEqual(res.state.title, "Blank Space")
+        XCTAssertEqual(res.state.artist, "Tiffany Alvord")
+        XCTAssertNil(res.state.artworkData)
+        XCTAssertEqual(res.state.duration, 0)
+        XCTAssertEqual(res.updatedLastTrack?.title, "Blank Space")
+    }
+
+    func testQQMusicReconcileBorrowsArtworkAndTimingWhenTitlesMatch() {
+        let axState = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Gasoline",
+            artist: "Halsey",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let matchingMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Gasoline (Explicit)",
+            artist: "Halsey",
+            album: "BADLANDS",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 199,
+            position: 62,
+            artworkData: Data([0x01, 0x02, 0x03])
+        )
+        let query = QQMusicQueryResult(state: axState, hasLiveTrack: true, hasDefinitivePlayState: true)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: matchingMR, lastTrack: nil)
+        XCTAssertEqual(res.state.title, "Gasoline")
+        XCTAssertEqual(res.state.artworkData, Data([0x01, 0x02, 0x03]))
+        XCTAssertEqual(res.state.duration, 199)
+        XCTAssertEqual(res.state.position, 62)
+    }
+
+    func testQQMusicReconcileFallsBackToMediaRemoteWhenAXHasNoWindow() {
+        let emptyAX = NowPlayingState(
+            isActive: true,
+            isPlaying: false,
+            title: "",
+            artist: "",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let liveMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "Gasoline (Explicit)",
+            artist: "Halsey",
+            album: "BADLANDS",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 199,
+            position: 33,
+            artworkData: Data([0xDE, 0xAD])
+        )
+        let query = QQMusicQueryResult(state: emptyAX, hasLiveTrack: false, hasDefinitivePlayState: false)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: liveMR, lastTrack: nil)
+        XCTAssertEqual(res.state.title, "Gasoline (Explicit)")
+        XCTAssertEqual(res.state.artist, "Halsey")
+        XCTAssertTrue(res.state.isPlaying)
+        XCTAssertEqual(res.state.artworkData, Data([0xDE, 0xAD]))
+        XCTAssertEqual(res.updatedLastTrack?.title, "Gasoline (Explicit)")
+    }
+
+    func testQQMusicReconcilePrefersUpdatedMediaRemoteOverStaleLastTrackWhenBackgrounded() {
+        let emptyAX = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "",
+            artist: "",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 0,
+            position: 0,
+            artworkData: nil
+        )
+        let updatedMR = NowPlayingState(
+            isActive: true,
+            isPlaying: true,
+            title: "New Song",
+            artist: "New Artist",
+            album: "",
+            appName: "QQ音乐",
+            bundleIdentifier: "com.tencent.QQMusicMac",
+            duration: 210,
+            position: 5,
+            artworkData: Data([0x10])
+        )
+        let query = QQMusicQueryResult(state: emptyAX, hasLiveTrack: false, hasDefinitivePlayState: true)
+        let res = QQMusicParser.reconcile(qq: query, mediaRemote: updatedMR, lastTrack: ("Old Song", "Old Artist"))
+        XCTAssertEqual(res.state.title, "New Song")
+        XCTAssertEqual(res.state.artist, "New Artist")
+        XCTAssertTrue(res.state.isPlaying)
+        XCTAssertEqual(res.updatedLastTrack?.title, "New Song")
+    }
 }
