@@ -4,22 +4,17 @@ import XCTest
 
 final class WindowEnhancementsTests: XCTestCase {
     func testStripLayoutReservesTrashAndShowDesktopCleanly() {
-        let base = StripLayout(screenWidth: 1440, preferredWidths: [], compact: false, permission: false,
+        let base = StripLayout(screenWidth: 1440, preferredWidths: [], permission: false,
                                drawer: true, trash: false, showDesktop: false)
-        let full = StripLayout(screenWidth: 1440, preferredWidths: [], compact: false, permission: false,
+        let full = StripLayout(screenWidth: 1440, preferredWidths: [], permission: false,
                                drawer: true, trash: true, showDesktop: true)
         XCTAssertEqual(base.trashWidth, 0)
         XCTAssertEqual(base.desktopWidth, 0)
-        XCTAssertEqual(full.trashWidth, 40)
-        XCTAssertEqual(full.desktopWidth, 26)
-        XCTAssertEqual(full.width - base.width, 40 + 2 + 26 + 2)
+        XCTAssertEqual(full.trashWidth, 32)
+        XCTAssertEqual(full.desktopWidth, 24)
+        XCTAssertEqual(full.width - base.width, 32 + 2 + 24 + 2)
 
-        let compact = StripLayout(screenWidth: 1440, preferredWidths: [], compact: true, permission: false,
-                                  drawer: true, trash: true, showDesktop: true)
-        XCTAssertEqual(compact.trashWidth, 34)
-        XCTAssertEqual(compact.desktopWidth, 22)
-
-        let narrow = StripLayout(screenWidth: 500, preferredWidths: [], compact: false, permission: false,
+        let narrow = StripLayout(screenWidth: 500, preferredWidths: [], permission: false,
                                  drawer: true, trash: true, showDesktop: true)
         XCTAssertEqual(narrow.trashWidth, 0)
         XCTAssertEqual(narrow.desktopWidth, 0)

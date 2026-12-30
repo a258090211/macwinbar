@@ -117,7 +117,7 @@ final class TaskbarView: NSView {
     override func rightMouseDown(with event: NSEvent) { invoke?(.settings, self, true) }
 
     override func draw(_ dirtyRect: NSRect) {
-        Glass.drawSurface(in: bounds, radius: Display.barRadius(compact: compact), titles: !compact, native: nativeGlass)
+        Glass.drawSurface(in: bounds, radius: Display.barRadiusValue, titles: true, native: nativeGlass)
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         (dark ? NSColor.white : .black).withAlphaComponent(dark ? 0.18 : 0.12).setFill()
         for x in separators { NSRect(x: x, y: bounds.midY - 10, width: 1, height: 20).fill() }
@@ -164,14 +164,40 @@ final class TaskbarView: NSView {
         button.hasGlassTitle = true
     }
 
-    func render(tasks: [BarItem], needsPermission: Bool, clock: BarItem? = nil, layout: StripLayout,
-                drawerBadge: String? = nil, trashItem: BarItem? = nil, showDesktopItem: BarItem? = nil,
-                nowPlayingItem: BarItem? = nil, monitorItem: BarItem? = nil, controlCenterItem: BarItem? = nil) {
+    static func measureZoneWidth(entries: [(item: BarItem, width: CGFloat)], dividerBefore: Set<Int>) -> CGFloat {
+        guard !entries.isEmpty else { return 0 }
+        let gap: CGFloat = 2
+        let dividerSpace: CGFloat = 11
+        var width: CGFloat = 0
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 {
+                width += dividerBefore.contains(idx) ? dividerSpace : gap
+            }
+            width += entry.width
+        }
+        return width
+    }
+
+    func renderUnified(
+        tasks: [BarItem],
+        needsPermission: Bool,
+        layout: StripLayout,
+        centerOriginX: CGFloat,
+        drawerBadge: String? = nil,
+        trashItem: BarItem? = nil,
+        showDesktopItem: BarItem? = nil,
+        leftEntries: [(item: BarItem, width: CGFloat)] = [],
+        leftDividers: Set<Int> = [],
+        rightEntries: [(item: BarItem, width: CGFloat)] = [],
+        rightDividers: Set<Int> = [],
+        edgePad: CGFloat = 8
+    ) {
         guard !isDragging else { return }
-        if compact != layout.compact { compact = layout.compact; needsDisplay = true }
+        if compact != false { compact = false; needsDisplay = true }
         var used = Set<BarItem.ID>()
         var lines: [CGFloat] = []
-        func place(_ item: BarItem, x: CGFloat, width: CGFloat) {
+
+        func place(_ item: BarItem, x: CGFloat, width: CGFloat, customHeight: CGFloat? = nil) {
             used.insert(item.buttonID)
             let button: BarButton
             if let existing = buttons[item.buttonID] {
@@ -182,29 +208,58 @@ final class TaskbarView: NSView {
                 buttons[item.buttonID] = button
                 addSubview(button)
             }
-            button.compact = layout.compact
+            button.compact = false
             let height: CGFloat
-            switch item.id {
-            case .task, .app: height = bounds.height - 8
-            default: height = layout.button
+            if let customHeight {
+                height = customHeight
+            } else {
+                switch item.id {
+                case .task, .app: height = bounds.height - 4
+                default: height = layout.button
+                }
             }
-            let frame = NSRect(x: x, y: (bounds.height - height) / 2, width: width, height: height)
+            let frame = NSRect(x: x, y: floor((bounds.height - height) / 2), width: width, height: height)
             if frame != button.frame { button.frame = frame }
             updateTitlePlate(for: button)
         }
-        var end = layout.margin
-        place(BarItem(id: .launcher, title: "启动台"), x: end, width: layout.button)
-        end += layout.button
+
+        let gap: CGFloat = 2
+        let dividerSpace: CGFloat = 11
+
+        // 1. Left Zone (Now Playing)
+        var leftCursor = edgePad
+        for (idx, entry) in leftEntries.enumerated() {
+            if idx > 0 {
+                if leftDividers.contains(idx) {
+                    lines.append(leftCursor + floor(dividerSpace / 2))
+                    leftCursor += dividerSpace
+                } else {
+                    leftCursor += gap
+                }
+            }
+            place(entry.item, x: leftCursor, width: entry.width, customHeight: layout.button)
+            leftCursor += entry.width
+        }
+
+        // 2. Center Zone (Launcher + Permission + Tasks + Drawer + Trash)
+        var end = centerOriginX + layout.margin
+        if layout.launcherWidth > 0 {
+            place(BarItem(id: .launcher, title: "启动台"), x: end, width: layout.launcherWidth)
+            end += layout.launcherWidth
+        }
         if needsPermission && layout.permissionWidth > 0 {
-            end += layout.gap
+            if layout.launcherWidth > 0 { end += layout.gap }
             place(BarItem(id: .permission, title: "启用窗口切换", help: "允许辅助功能后，可以逐个切换和排列窗口"),
                   x: end, width: layout.permissionWidth)
             end += layout.permissionWidth
         }
-        let hasTrailing = layout.drawerWidth > 0 || layout.trashWidth > 0 || layout.desktopWidth > 0 ||
-            layout.nowPlayingWidth > 0 || layout.monitorWidth > 0 || layout.controlCenterWidth > 0 || layout.clockWidth > 0
-        if !tasks.isEmpty { lines = hasTrailing ? [end + 6, layout.trailingStart - 7] : [end + 6] }
-        var start = layout.taskStart
+        let hasLeading = layout.launcherWidth > 0 || (needsPermission && layout.permissionWidth > 0)
+        let hasTrailing = layout.drawerWidth > 0 || layout.trashWidth > 0
+        if !tasks.isEmpty {
+            if hasLeading { lines.append(end + 5) }
+            if hasTrailing { lines.append(centerOriginX + layout.trailingStart - 6) }
+        }
+        var start = centerOriginX + layout.taskStart
         for (task, width) in zip(tasks, layout.widths) {
             place(task, x: start, width: width)
             start += width + layout.gap
@@ -213,77 +268,38 @@ final class TaskbarView: NSView {
         if !overflow.isEmpty {
             place(BarItem(id: .overflow, title: "+\(overflow.count)", help: "更多窗口"), x: start, width: StripLayout.more)
         }
-        var cursor = layout.trailingStart
+        var centerTrail = centerOriginX + layout.trailingStart
         if layout.drawerWidth > 0 {
             place(BarItem(id: .drawer, title: "应用抽屉", help: "应用抽屉 · 拖入窗口或固定应用以收纳", badge: drawerBadge),
-                  x: cursor, width: layout.button)
-            cursor += layout.drawerWidth + layout.gap
+                  x: centerTrail, width: layout.drawerWidth)
+            centerTrail += layout.drawerWidth + layout.gap
         }
         if layout.trashWidth > 0, let trashItem {
-            place(trashItem, x: cursor, width: layout.trashWidth)
-            cursor += layout.trashWidth + layout.gap
+            place(trashItem, x: centerTrail, width: layout.trashWidth)
         }
-        if layout.nowPlayingWidth > 0, let nowPlayingItem {
-            place(nowPlayingItem, x: cursor, width: layout.nowPlayingWidth)
-            cursor += layout.nowPlayingWidth + layout.gap
-        }
-        if layout.monitorWidth > 0, let monitorItem {
-            place(monitorItem, x: cursor, width: layout.monitorWidth)
-            cursor += layout.monitorWidth + layout.gap
-        }
-        if layout.controlCenterWidth > 0, let controlCenterItem {
-            place(controlCenterItem, x: cursor, width: layout.controlCenterWidth)
-            cursor += layout.controlCenterWidth + layout.gap
-        }
-        if layout.clockWidth > 0, let clock {
-            place(clock, x: cursor, width: layout.clockWidth)
-            cursor += layout.clockWidth + layout.gap
-        }
-        if layout.desktopWidth > 0, let showDesktopItem {
-            place(showDesktopItem, x: cursor, width: layout.desktopWidth)
-        }
-        for (id, button) in buttons where !used.contains(id) {
-            titlePlates.removeValue(forKey: id)?.removeFromSuperview()
-            button.removeFromSuperview()
-            buttons[id] = nil
-        }
-        if lines != separators { separators = lines; needsDisplay = true }
-    }
 
-    func renderIsland(entries: [(item: BarItem, width: CGFloat)], compact: Bool, dividerBefore: Set<Int> = []) {
-        if self.compact != compact { self.compact = compact; needsDisplay = true }
-        let margin: CGFloat = compact ? 6 : 7
-        let gap: CGFloat = 2
-        let dividerSpace: CGFloat = 11
-        let btnHeight: CGFloat = compact ? 34 : 40
-        var used = Set<BarItem.ID>()
-        var lines: [CGFloat] = []
-        var cursor = margin
-        for (idx, entry) in entries.enumerated() {
+        // 3. Right Zone (Configurable System Tray Icons) + Fixed Windows-style Show Desktop Sliver
+        let desktopSliverW: CGFloat = showDesktopItem != nil ? 10 : 0
+        let rightTrailingPad = desktopSliverW > 0 ? (desktopSliverW + 6) : edgePad
+        let rightTotalW = Self.measureZoneWidth(entries: rightEntries, dividerBefore: rightDividers)
+        var rightCursor = max(edgePad, bounds.width - rightTrailingPad - rightTotalW)
+        for (idx, entry) in rightEntries.enumerated() {
             if idx > 0 {
-                if dividerBefore.contains(idx) {
-                    lines.append(cursor + floor(dividerSpace / 2))
-                    cursor += dividerSpace
+                if rightDividers.contains(idx) {
+                    lines.append(rightCursor + floor(dividerSpace / 2))
+                    rightCursor += dividerSpace
                 } else {
-                    cursor += gap
+                    rightCursor += gap
                 }
             }
-            let item = entry.item
-            used.insert(item.buttonID)
-            let button: BarButton
-            if let existing = buttons[item.buttonID] {
-                button = existing
-                button.item = item
-            } else {
-                button = BarButton(item)
-                buttons[item.buttonID] = button
-                addSubview(button)
-            }
-            button.compact = compact
-            let frame = NSRect(x: cursor, y: (bounds.height - btnHeight) / 2, width: entry.width, height: btnHeight)
-            if frame != button.frame { button.frame = frame }
-            cursor += entry.width
+            place(entry.item, x: rightCursor, width: entry.width, customHeight: layout.button)
+            rightCursor += entry.width
         }
+
+        if let showDesktopItem {
+            place(showDesktopItem, x: bounds.width - desktopSliverW, width: desktopSliverW, customHeight: bounds.height)
+        }
+
         for (id, button) in buttons where !used.contains(id) {
             titlePlates.removeValue(forKey: id)?.removeFromSuperview()
             button.removeFromSuperview()

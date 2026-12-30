@@ -24,16 +24,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var monitorAIActivity = !UserDefaults.standard.bool(forKey: "disableAIActivity")
     private var aiHookCopied = false
     private var hoverPreview = !UserDefaults.standard.bool(forKey: "disableHoverPreview")
+    private var showLauncher = !UserDefaults.standard.bool(forKey: "hideLauncher")
+    private var showDrawer = !UserDefaults.standard.bool(forKey: "hideDrawer")
     private var showTrash = !UserDefaults.standard.bool(forKey: "hideTrash")
-    private var showDesktopButton = !UserDefaults.standard.bool(forKey: "hideShowDesktop")
     private var showClockCalendar = !UserDefaults.standard.bool(forKey: "hideClockCalendar")
     private var showWeather = !UserDefaults.standard.bool(forKey: "hideWeather")
     private var showControlCenter = !UserDefaults.standard.bool(forKey: "hideControlCenter")
     private var showSystemMonitor = !UserDefaults.standard.bool(forKey: "hideSystemMonitor")
+    private var showBattery = !UserDefaults.standard.bool(forKey: "hideBattery")
     private var showNowPlaying = !UserDefaults.standard.bool(forKey: "hideNowPlaying")
     private var showInputSource = !UserDefaults.standard.bool(forKey: "hideInputSource")
     private var showVPN = !UserDefaults.standard.bool(forKey: "hideVPN")
     private var showAgentQuota = !UserDefaults.standard.bool(forKey: "hideAgentQuota")
+    private var showWorkerDashboard = !UserDefaults.standard.bool(forKey: "hideWorkerDashboard")
+    private var trayOrder: [TrayWidgetID] = TrayWidgetID.normalized(UserDefaults.standard.stringArray(forKey: "trayIconOrder"))
     private lazy var calendarTray: CalendarTrayController = {
         let c = CalendarTrayController()
         c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
@@ -51,6 +55,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
         return c
     }()
+    private lazy var vpnTray: VPNTrayController = {
+        let c = VPNTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private lazy var batteryTray: BatteryTrayController = {
+        let c = BatteryTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
     private lazy var systemMonitorTray: SystemMonitorTrayController = {
         let c = SystemMonitorTrayController()
         c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
@@ -58,6 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     private lazy var agentQuotaTray: AgentQuotaTrayController = {
         let c = AgentQuotaTrayController()
+        c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
+        return c
+    }()
+    private lazy var workerDashboardTray: WorkerDashboardTrayController = {
+        let c = WorkerDashboardTrayController()
         c.onWillOpen = { [weak self] in self?.dismissAllPopovers() }
         return c
     }()
@@ -119,7 +138,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var relaunchingForUpdate = false
     private var launchTime = ProcessInfo.processInfo.systemUptime
     private var lastTrustedKeys: [UUID: String] = [:]
-    private var compact = UserDefaults.standard.bool(forKey: "compactBar")
     private var fastSwitching = !UserDefaults.standard.bool(forKey: "useNativeMinimize")
     private var panels: [TaskbarPanel] = []
     private var status: NSStatusItem!
@@ -439,7 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 uuid = ""
             }
-            return Display(compact: compact, frame: screen.frame, visible: screen.visibleFrame, primaryTop: top,
+            return Display(frame: screen.frame, visible: screen.visibleFrame, primaryTop: top,
                            screenID: screenID, uuid: uuid, name: screen.localizedName)
         }
         guard force || displays != panels.map(\.display) else { return }
@@ -711,31 +729,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) : nil
             let screenID = panel.display.screenID
             let desktopActive = hasRestorableDesktopWindows(on: screenID)
-            let desktopItem: BarItem? = showDesktopButton ? BarItem(
+            let desktopItem = BarItem(
                 id: .showDesktop,
                 title: desktopActive ? "恢复窗口" : "显示桌面",
                 help: desktopActive ? "再次点击恢复已收起的窗口" : "一键显示桌面（收起当前屏幕窗口）",
                 active: desktopActive
-            ) : nil
+            )
             let (nowPlayingItem, nowPlayingW, nowPlayingControls) = makeNowPlayingIsland()
-            let (monitorItem, monitorW) = makeSystemMonitorBarItem()
-            let (agentQuotaItem, agentQuotaW) = makeAgentQuotaBarItem()
-            let vpnItem = makeVPNBarItem()
-            let inputSourceItem = makeInputSourceBarItem()
-            let controlCenterItem = makeControlCenterBarItem()
-            let (weatherItem, weatherW) = makeWeatherBarItem()
-            let (clockItem, clockW) = makeClockBarItem()
-            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted, clock: clockItem, compact: compact,
-                         trash: trashItem, showDesktop: desktopItem,
+            let (rightTrayEntries, rightTrayDividers) = makeRightTrayEntries(screenW: panel.display.visible.width)
+            panel.render(pins: pins, tasks: tasks, needsPermission: !index.trusted,
+                         launcher: showLauncher, drawer: showDrawer, trash: trashItem,
+                         showDesktop: desktopItem,
                          nowPlaying: nowPlayingItem, nowPlayingWidth: nowPlayingW,
                          nowPlayingControls: nowPlayingControls,
-                         monitor: monitorItem, monitorWidth: monitorW,
-                         agentQuota: agentQuotaItem, agentQuotaWidth: agentQuotaW,
-                         vpn: vpnItem,
-                         inputSource: inputSourceItem,
-                         controlCenter: controlCenterItem,
-                         weather: weatherItem, weatherWidth: weatherW,
-                         clockWidth: clockW)
+                         rightTrayEntries: rightTrayEntries, rightTrayDividers: rightTrayDividers)
         }
         refreshMembers()
         if switcher.isVisible { switcher.refreshEntries(switcherEntries(forDisplay: switcherDisplayIndex)) }
@@ -803,7 +810,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     p.toggleSystemProxy()
                 }
             } else {
-                controlCenterTray.toggle(above: panel, anchor: button, tab: .connectivity)
+                vpnTray.toggle(above: panel, anchor: button)
+            }
+        case .battery:
+            if right {
+                batteryTray.contextMenu().above(button)
+            } else {
+                batteryTray.toggle(above: panel, anchor: button)
             }
         case .inputSource:
             if right {
@@ -818,6 +831,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 AgentQuotaStore.shared.refreshNow()
             } else {
                 agentQuotaTray.toggle(above: panel, anchor: button)
+            }
+        case .workerDashboard:
+            if right {
+                workerDashboardTray.contextMenu(for: panel, anchor: button).above(button)
+            } else {
+                workerDashboardTray.toggle(above: panel, anchor: button)
             }
         case .nowPlaying:
             if right {
@@ -989,13 +1008,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         launchAtLogin.refresh()
         let next = SettingsState(
-            compact: compact, titles: titleMode, badges: mirrorBadges,
+            titles: titleMode, badges: mirrorBadges,
             aiActivity: monitorAIActivity, aiHookCopied: aiHookCopied,
-            hoverPreview: hoverPreview, showTrash: showTrash, showDesktop: showDesktopButton,
+            hoverPreview: hoverPreview, showLauncher: showLauncher, showDrawer: showDrawer,
+            showTrash: showTrash,
             showClockCalendar: showClockCalendar, showWeather: showWeather,
             showControlCenter: showControlCenter,
-            showSystemMonitor: showSystemMonitor, showNowPlaying: showNowPlaying,
+            showSystemMonitor: showSystemMonitor, showBattery: showBattery, showNowPlaying: showNowPlaying,
             showInputSource: showInputSource, showVPN: showVPN, showAgentQuota: showAgentQuota,
+            showWorkerDashboard: showWorkerDashboard, trayOrder: trayOrder,
             glass: !UserDefaults.standard.bool(forKey: "standardGlass"), supportsGlass: Glass.supportsDock,
             autoHide: autoHide, avoid: avoidMaximized, topSplit: topSplit,
             switcherHotKey: switcherHotKeyEnabled, switcherCombo: switcherCombo,
@@ -1015,12 +1036,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let prefs = UserDefaults.standard
         defer { refreshSettings() }
         switch action {
-        case .compact(let value):
-            dismissAllPopovers()
-            compact = value
-            prefs.set(value, forKey: "compactBar")
-            render()
-            refreshAvoidance()
         case .titles(let mode):
             titleMode = mode
             prefs.set(mode.rawValue, forKey: "titleMode")
@@ -1053,14 +1068,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hoverPreview = value
             prefs.set(!value, forKey: "disableHoverPreview")
             if !value && members.singleWindow { members.dismiss() }
+        case .showLauncher(let value):
+            showLauncher = value
+            prefs.set(!value, forKey: "hideLauncher")
+            if !value { _launchpad?.dismiss() }
+            scheduleRender()
+        case .showDrawer(let value):
+            showDrawer = value
+            prefs.set(!value, forKey: "hideDrawer")
+            if !value { _drawer?.dismiss() }
+            scheduleRender()
         case .showTrash(let value):
             showTrash = value
             prefs.set(!value, forKey: "hideTrash")
             if value { trash.start() } else { trash.stop() }
-            scheduleRender()
-        case .showDesktop(let value):
-            showDesktopButton = value
-            prefs.set(!value, forKey: "hideShowDesktop")
             scheduleRender()
         case .showClockCalendar(let value):
             showClockCalendar = value
@@ -1082,6 +1103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             prefs.set(!value, forKey: "hideSystemMonitor")
             if !value { systemMonitorTray.closePopover() }
             scheduleRender()
+        case .showBattery(let value):
+            showBattery = value
+            prefs.set(!value, forKey: "hideBattery")
+            if !value { batteryTray.closePopover() }
+            scheduleRender()
         case .showNowPlaying(let value):
             showNowPlaying = value
             prefs.set(!value, forKey: "hideNowPlaying")
@@ -1094,11 +1120,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .showVPN(let value):
             showVPN = value
             prefs.set(!value, forKey: "hideVPN")
+            if !value { vpnTray.closePopover() }
             scheduleRender()
         case .showAgentQuota(let value):
             showAgentQuota = value
             prefs.set(!value, forKey: "hideAgentQuota")
             if !value { agentQuotaTray.closePopover() }
+            scheduleRender()
+        case .showWorkerDashboard(let value):
+            showWorkerDashboard = value
+            prefs.set(!value, forKey: "hideWorkerDashboard")
+            WorkerDashboardStore.shared.setEnabled(value)
+            if !value { workerDashboardTray.closePopover() }
+            scheduleRender()
+        case .moveTrayWidget(let widget, let delta):
+            guard let idx = trayOrder.firstIndex(of: widget) else { break }
+            let target = idx + delta
+            guard target >= 0 && target < trayOrder.count else { break }
+            trayOrder.swapAt(idx, target)
+            prefs.set(trayOrder.map(\.rawValue), forKey: "trayIconOrder")
+            scheduleRender()
+        case .resetTrayOrder:
+            trayOrder = TrayWidgetID.defaultOrder
+            prefs.removeObject(forKey: "trayIconOrder")
             scheduleRender()
         case .glass(let value):
             prefs.set(!value, forKey: "standardGlass")
@@ -1551,8 +1595,11 @@ private extension AppDelegate {
         calendarTray.closePopover()
         weatherTray.closePopover()
         controlCenterTray.closePopover()
+        vpnTray.closePopover()
+        batteryTray.closePopover()
         systemMonitorTray.closePopover()
         agentQuotaTray.closePopover()
+        workerDashboardTray.closePopover()
         nowPlayingTray.closePopover()
         switcher.dismiss()
         cancelPresentations()
@@ -2058,14 +2105,26 @@ private extension AppDelegate {
         _ = calendarTray
         _ = weatherTray
         _ = controlCenterTray
+        _ = vpnTray
+        _ = batteryTray
         _ = systemMonitorTray
         _ = agentQuotaTray
+        _ = workerDashboardTray
         _ = nowPlayingTray
+        WorkerDashboardStore.shared.setEnabled(showWorkerDashboard)
+
+        WorkerDashboardStore.shared.$traySnapshot
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.showWorkerDashboard else { return }
+                self.scheduleRender()
+            }
+            .store(in: &trayCancellables)
 
         SystemMonitorStore.shared.$snapshot
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.showSystemMonitor else { return }
+                guard let self, (self.showSystemMonitor || self.showBattery) else { return }
                 self.scheduleRender()
             }
             .store(in: &trayCancellables)
@@ -2172,7 +2231,7 @@ private extension AppDelegate {
                 active: false,
                 traySymbol: "music.note"
             )
-            return (idle, compact ? 30 : 34, [])
+            return (idle, 32, [])
         }
 
         let hasLyric = engine.showLyricsInBar && !engine.currentLyricLine.isEmpty
@@ -2218,18 +2277,18 @@ private extension AppDelegate {
             trayAccentPositive: accentSubtitle
         )
 
-        let titleFont = NSFont.systemFont(ofSize: compact ? 9.5 : 11, weight: .semibold)
-        let subFont = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .medium)
+        let titleFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        let subFont = NSFont.systemFont(ofSize: 9.5, weight: .medium)
         let topW = ceil((topTitle as NSString).size(withAttributes: [.font: titleFont]).width)
         let botW = ceil((subtitle as NSString).size(withAttributes: [.font: subFont]).width)
         let textW = max(topW, botW)
-        let chromeW: CGFloat = compact ? 38 : 44
-        let minW: CGFloat = compact ? 112 : 136
-        let maxW: CGFloat = compact ? 174 : 228
+        let chromeW: CGFloat = 42
+        let minW: CGFloat = 132
+        let maxW: CGFloat = 220
         let infoWidth = min(maxW, max(minW, textW + chromeW))
 
-        let ctrlW: CGFloat = compact ? 22 : 24
-        let playW: CGFloat = compact ? 24 : 26
+        let ctrlW: CGFloat = 23
+        let playW: CGFloat = 25
         let controls: [(item: BarItem, width: CGFloat)] = [
             (BarItem(id: .nowPlayingPrev, title: "上一首", help: "上一首"), ctrlW),
             (BarItem(id: .nowPlayingPlayPause, title: st.isPlaying ? "暂停" : "播放",
@@ -2279,10 +2338,133 @@ private extension AppDelegate {
         let width = SystemMonitorTrayFormatter.preferredWidth(
             cells: cells,
             stacked: config.stackedMenuBar,
-            compact: compact,
+            compact: false,
             graphical: config.graphicalBar
         )
         return (item, width)
+    }
+
+    func makeBatteryBarItem() -> (BarItem?, CGFloat) {
+        guard showBattery else { return (nil, 0) }
+        let store = SystemMonitorStore.shared
+        let snap = store.snapshot
+        if let bat = snap.batteryPercent {
+            let alert: TrayMetricCell.AlertLevel
+            if bat <= 20 && !snap.batteryIsCharging && !snap.batteryExternalConnected {
+                alert = .critical
+            } else if store.isLowPowerMode {
+                alert = .warning
+            } else {
+                alert = .normal
+            }
+            let stateText: String = {
+                if snap.batteryIsCharging { return "正在充电" }
+                if snap.batteryExternalConnected { return snap.batteryFullyCharged ? "已充满 · 已连接电源" : "已连接电源" }
+                if store.isLowPowerMode { return "使用电池 · 低电量模式" }
+                return "使用电池"
+            }()
+            let cell = TrayMetricCell(
+                label: "BAT",
+                value: "\(bat)%",
+                alert: alert,
+                graphic: .battery(
+                    percent: bat,
+                    charging: snap.batteryIsCharging,
+                    external: snap.batteryExternalConnected,
+                    lowPower: store.isLowPowerMode
+                )
+            )
+            let item = BarItem(
+                id: .battery,
+                title: "\(bat)%",
+                help: "电池 \(bat)%（\(stateText)）\n左键展开独立电源与功耗面板 · 右键切换低电量模式",
+                active: batteryTray.isShown,
+                trayMetricCells: [cell]
+            )
+            let valFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            let tw = ceil(("\(bat)%" as NSString).size(withAttributes: [.font: valFont]).width)
+            return (item, max(54, 34 + tw))
+        } else {
+            let item = BarItem(
+                id: .battery,
+                title: "电源",
+                help: "交流电源供电\n左键展开电源模式面板 · 右键切换低电量模式",
+                active: batteryTray.isShown
+            )
+            return (item, 30)
+        }
+    }
+
+    func makeRightTrayEntries(screenW: CGFloat) -> ([(item: BarItem, width: CGFloat)], Set<Int>) {
+        var entries: [(item: BarItem, width: CGFloat)] = []
+        var dividers = Set<Int>()
+        var lastKind: TrayWidgetID? = nil
+
+        func isCompactIcon(_ id: TrayWidgetID) -> Bool {
+            switch id {
+            case .vpn, .battery, .inputSource, .controlCenter: return true
+            default: return false
+            }
+        }
+
+        for widget in trayOrder {
+            let entry: (BarItem, CGFloat)?
+            switch widget {
+            case .systemMonitor:
+                let (item, w) = makeSystemMonitorBarItem()
+                entry = (item != nil && w > 0 && screenW >= 760) ? (item!, w) : nil
+            case .workerDashboard:
+                let (item, w) = makeWorkerDashboardBarItem()
+                entry = (item != nil && w > 0 && screenW >= 720) ? (item!, w) : nil
+            case .agentQuota:
+                let (item, w) = makeAgentQuotaBarItem()
+                entry = (item != nil && w > 0 && screenW >= 700) ? (item!, w) : nil
+            case .vpn:
+                entry = (screenW >= 620 ? makeVPNBarItem() : nil).map { ($0, 30) }
+            case .battery:
+                let (item, w) = makeBatteryBarItem()
+                entry = (item != nil && w > 0 && screenW >= 580) ? (item!, w) : nil
+            case .inputSource:
+                entry = (screenW >= 560 ? makeInputSourceBarItem() : nil).map { ($0, 30) }
+            case .controlCenter:
+                entry = (screenW >= 560 ? makeControlCenterBarItem() : nil).map { ($0, 32) }
+            case .weather:
+                let (item, w) = makeWeatherBarItem()
+                entry = (item != nil && w > 0 && screenW >= 680) ? (item!, w) : nil
+            case .clockCalendar:
+                let (item, w) = makeClockBarItem()
+                entry = (item != nil && w > 0 && screenW >= 600) ? (item!, w) : nil
+            }
+
+            guard let entry else { continue }
+            if let prev = lastKind {
+                let bothCompact = isCompactIcon(prev) && isCompactIcon(widget)
+                let weatherClockPair = (prev == .weather && widget == .clockCalendar) || (prev == .clockCalendar && widget == .weather)
+                if !bothCompact && !weatherClockPair {
+                    dividers.insert(entries.count)
+                }
+            }
+            entries.append(entry)
+            lastKind = widget
+        }
+        return (entries, dividers)
+    }
+
+    func makeWorkerDashboardBarItem() -> (BarItem?, CGFloat) {
+        guard showWorkerDashboard else { return (nil, 0) }
+        let snap = WorkerDashboardStore.shared.traySnapshot
+        let item = BarItem(
+            id: .workerDashboard,
+            title: snap.primaryText,
+            help: snap.tooltip,
+            active: workerDashboardTray.isShown,
+            trayWorkerSnapshot: snap
+        )
+        let topFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        let botFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        let tw1 = ceil((snap.primaryText as NSString).size(withAttributes: [.font: topFont]).width)
+        let tw2 = snap.secondaryText.map { ceil(($0 as NSString).size(withAttributes: [.font: botFont]).width) } ?? 0
+        return (item, max(74, 34 + max(tw1, tw2)))
     }
 
     func makeAgentQuotaBarItem() -> (BarItem?, CGFloat) {
@@ -2296,7 +2478,7 @@ private extension AppDelegate {
             active: agentQuotaTray.isShown,
             trayAgentQuotaCells: cells
         )
-        let width = AgentQuotaTrayFormatter.preferredWidth(cells: cells, compact: compact)
+        let width = AgentQuotaTrayFormatter.preferredWidth(cells: cells, compact: false)
         return (item, width)
     }
 
@@ -2307,8 +2489,8 @@ private extension AppDelegate {
         return BarItem(
             id: .vpn,
             title: title,
-            help: "\(title) · \(p.quickSummary)\n左键打开节点与模式管理 · 右键切换规则/直连",
-            active: p.isProxyActive
+            help: "\(title) · \(p.quickSummary)\n左键打开独立代理与节点控制面板 · 右键切换规则/直连",
+            active: vpnTray.isShown || p.isProxyActive
         )
     }
 
@@ -2351,7 +2533,6 @@ private extension AppDelegate {
             active: weatherTray.isShown,
             traySymbol: snap.symbolName
         )
-        if compact { return (item, 30) }
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         let tw = ceil((snap.tempText as NSString).size(withAttributes: [.font: font]).width)
         return (item, max(48, 28 + tw))
@@ -2369,9 +2550,9 @@ private extension AppDelegate {
             title: snap.timeText,
             help: "\(snap.dateText) \(snap.timeText)\n点击打开独立节假日月历 · 右键更多操作",
             active: calendarTray.isShown,
-            traySubtitle: compact ? nil : sub,
+            traySubtitle: sub,
             trayAccentPositive: snap.holidayTag == nil || snap.isHolidayOff
         )
-        return (item, compact ? 48 : 74)
+        return (item, 72)
     }
 }

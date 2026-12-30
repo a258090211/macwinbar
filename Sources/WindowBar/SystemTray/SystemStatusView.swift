@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Smooth Area Sparkline (Status Trio-inspired)
 
-private struct MiniAreaChart: View {
+struct MiniAreaChart: View {
     let values: [Double]
     let tint: Color
 
@@ -110,13 +110,7 @@ struct SystemStatusPopoverView: View {
                 }
             }
 
-            // 3. Battery & 3-Card Power Flow Section (exact Status Trio layout)
-            if let batPct = snap.batteryPercent {
-                PanelSectionDivider()
-                batteryPowerSection(snap: snap, batPct: batPct)
-            }
-
-            // 4. Fan Control Section (borderless section separated by hairline)
+            // 3. Fan Control Section (borderless section separated by hairline)
             if let rpm = snap.fanRPM {
                 PanelSectionDivider()
                 fanControlSection(snap: snap, rpm: rpm)
@@ -204,7 +198,8 @@ struct SystemStatusPopoverView: View {
             }
 
             VStack(spacing: 3) {
-                ForEach(Array(store.config.metricOrder.enumerated()), id: \.element.id) { idx, kind in
+                let visibleKinds = store.config.metricOrder.filter { $0 != .battery }
+                ForEach(Array(visibleKinds.enumerated()), id: \.element.id) { idx, kind in
                     let enabled = store.config.isEnabled(kind)
                     HStack(spacing: 6) {
                         Button {
@@ -782,27 +777,8 @@ enum SystemMonitorTrayFormatter {
                     result.append(TrayMetricCell(label: "FAN", value: text, alert: snap.fanIsManual ? .manual : .normal, graphic: .fanBlades(progress: norm, manual: snap.fanIsManual)))
                 }
             case .battery:
-                if let bat = snap.batteryPercent {
-                    let alert: TrayMetricCell.AlertLevel
-                    if bat <= 20 && !snap.batteryIsCharging && !snap.batteryExternalConnected {
-                        alert = .critical
-                    } else if isLowPower {
-                        alert = .warning
-                    } else {
-                        alert = .normal
-                    }
-                    result.append(TrayMetricCell(
-                        label: "BAT",
-                        value: "\(bat)%",
-                        alert: alert,
-                        graphic: .battery(
-                            percent: bat,
-                            charging: snap.batteryIsCharging,
-                            external: snap.batteryExternalConnected,
-                            lowPower: isLowPower
-                        )
-                    ))
-                }
+                // Battery now has its own standalone taskbar icon and popover.
+                break
             case .gpu:
                 if let gpu = snap.gpuPercent {
                     let alert: TrayMetricCell.AlertLevel = gpu >= 88 ? .critical : (gpu >= 72 ? .warning : .normal)
@@ -871,31 +847,26 @@ private struct SystemMonitorPopoverContainer: View {
     var onSizeMayChange: () -> Void
     var onMeasuredHeight: (CGFloat) -> Void
 
-    static let panelWidth: CGFloat = 336
-    static let maxPanelHeight: CGFloat = 580
+    static let panelWidth: CGFloat = 324
+    static let maxPanelHeight: CGFloat = 680
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            SystemStatusPopoverView(
-                onSizeMayChange: onSizeMayChange,
-                onMeasuredHeight: { _ in }
-            )
-            .padding(.horizontal, PanelMetrics.panelPadding)
-            .padding(.vertical, 12)
-            .onPanelHeightChange { h in
-                let target = min(Self.maxPanelHeight, max(240, ceil(h)))
+        SystemStatusPopoverView(
+            onSizeMayChange: onSizeMayChange,
+            onMeasuredHeight: { h in
+                let target = min(Self.maxPanelHeight, max(180, ceil(h)))
                 onMeasuredHeight(target)
             }
-        }
+        )
         .frame(width: Self.panelWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .panelThemed()
     }
 }
 
 final class SystemMonitorTrayController: NSObject {
     private let panel: GlassPopoverPanel
     private let hostingVC: NSHostingController<SystemMonitorPopoverContainer>
-    private var lastMeasuredHeight: CGFloat = 420
+    private var lastMeasuredHeight: CGFloat = 300
 
     var onWillOpen: (() -> Void)?
     var isShown: Bool { panel.isShown }
@@ -911,7 +882,7 @@ final class SystemMonitorTrayController: NSObject {
             onSizeMayChange: { [weak self] in self?.resizeIfNeeded() },
             onMeasuredHeight: { [weak self] height in
                 guard let self else { return }
-                let clamped = max(240, min(SystemMonitorPopoverContainer.maxPanelHeight, height))
+                let clamped = max(180, min(SystemMonitorPopoverContainer.maxPanelHeight, height))
                 if abs(clamped - self.lastMeasuredHeight) > 2 {
                     self.lastMeasuredHeight = clamped
                     self.panel.updateSize(

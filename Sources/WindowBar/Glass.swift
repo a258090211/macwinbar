@@ -110,6 +110,7 @@ final class ThemeMattePlateView: NSView {
             applyLayerStyle()
         }
     }
+    private let topHairline = CALayer()
     private var themeObserver: NSObjectProtocol?
 
     init(frame: NSRect, radius: CGFloat) {
@@ -118,6 +119,7 @@ final class ThemeMattePlateView: NSView {
         wantsLayer = true
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
+        layer?.addSublayer(topHairline)
         applyLayerStyle()
         themeObserver = NotificationCenter.default.addObserver(
             forName: ThemeManager.didChangeNotification,
@@ -125,9 +127,17 @@ final class ThemeMattePlateView: NSView {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.cornerRadius = ThemeManager.shared.palette.barRadius
+            self.applyLayerStyle()
             self.syncWindowAppearance()
         }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topHairline.frame = CGRect(x: 0, y: max(0, bounds.height - 1), width: bounds.width, height: 1)
+        CATransaction.commit()
     }
 
     deinit {
@@ -159,8 +169,16 @@ final class ThemeMattePlateView: NSView {
         CATransaction.setDisableActions(true)
         layer?.cornerRadius = cornerRadius
         layer?.backgroundColor = p.nsBase.cgColor
-        layer?.borderColor = p.nsBorder.cgColor
-        layer?.borderWidth = 1.0
+        if cornerRadius > 0 {
+            layer?.borderColor = p.nsBorder.cgColor
+            layer?.borderWidth = 1.0
+            topHairline.isHidden = true
+        } else {
+            layer?.borderWidth = 0
+            topHairline.isHidden = false
+            topHairline.backgroundColor = p.nsBorder.cgColor
+            topHairline.frame = CGRect(x: 0, y: max(0, bounds.height - 1), width: bounds.width, height: 1)
+        }
         CATransaction.commit()
     }
 }
@@ -202,7 +220,7 @@ enum Glass {
 
     static func radius(_ value: CGFloat, on view: NSView) {
         if let plate = view as? ThemeMattePlateView {
-            plate.cornerRadius = ThemeManager.shared.palette.barRadius
+            plate.cornerRadius = value
         } else if #available(macOS 26.0, *), let host = view as? StripGlassHost {
             host.plate.cornerRadius = value
         } else if #available(macOS 26.0, *), let shell = view as? GlassShell {
@@ -225,8 +243,7 @@ enum Glass {
         content.autoresizingMask = [.width, .height]
         let strip = content as? TaskbarView
         strip?.nativeGlass = true
-        let plateRadius = strip != nil ? ThemeManager.shared.palette.barRadius : radius
-        let plate = ThemeMattePlateView(frame: content.bounds, radius: plateRadius)
+        let plate = ThemeMattePlateView(frame: content.bounds, radius: radius)
         content.frame = plate.bounds
         plate.addSubview(content)
         return plate

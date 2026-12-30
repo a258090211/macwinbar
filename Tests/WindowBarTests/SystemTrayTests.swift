@@ -6,7 +6,6 @@ final class SystemTrayTests: XCTestCase {
         let layout = StripLayout(
             screenWidth: 1440,
             preferredWidths: [140, 140, 140],
-            compact: false,
             permission: false,
             drawer: true,
             trash: true,
@@ -19,7 +18,7 @@ final class SystemTrayTests: XCTestCase {
         XCTAssertEqual(layout.visible, 3)
         XCTAssertEqual(layout.nowPlayingWidth, 96)
         XCTAssertEqual(layout.monitorWidth, 58)
-        XCTAssertEqual(layout.controlCenterWidth, 34)
+        XCTAssertEqual(layout.controlCenterWidth, 32)
         XCTAssertEqual(layout.clockWidth, 114)
         XCTAssertLessThanOrEqual(layout.width, 1440 - 24)
     }
@@ -28,7 +27,6 @@ final class SystemTrayTests: XCTestCase {
         let narrow = StripLayout(
             screenWidth: 680,
             preferredWidths: [120, 120],
-            compact: false,
             permission: false,
             drawer: true,
             trash: true,
@@ -40,7 +38,7 @@ final class SystemTrayTests: XCTestCase {
         )
         XCTAssertEqual(narrow.nowPlayingWidth, 0)
         XCTAssertEqual(narrow.monitorWidth, 0)
-        XCTAssertEqual(narrow.controlCenterWidth, 34)
+        XCTAssertEqual(narrow.controlCenterWidth, 32)
         XCTAssertEqual(narrow.clockWidth, 76)
         XCTAssertEqual(narrow.visible, 2)
     }

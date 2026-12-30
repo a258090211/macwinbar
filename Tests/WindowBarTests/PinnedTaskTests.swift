@@ -43,7 +43,7 @@ final class PinnedTaskTests: XCTestCase {
         let pins = [pin(a)]
         let start = BarItem.combined(pins: pins, tasks: [other, one, two])
         XCTAssertEqual(start.map(\.id), [one.id, other.id, two.id])
-        XCTAssertEqual(start[0].preferredWidth, 196)
+        XCTAssertEqual(start[0].preferredWidth, 186)
         one.active = true
         two.active = false
         XCTAssertEqual(BarItem.combined(pins: pins, tasks: [other, one, two]).map(\.id), start.map(\.id))

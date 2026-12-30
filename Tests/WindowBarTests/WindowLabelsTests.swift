@@ -79,22 +79,22 @@ final class WindowLabelsTests: XCTestCase {
         var item = BarItem(id: .task(a.id), title: a.title, caption: .label("Final Cut", fixed: false))
         XCTAssertEqual(item.label, a.title)
         XCTAssertEqual(item.captionText, "Final Cut")
-        XCTAssertLessThan(item.preferredWidth, 196)
+        XCTAssertLessThan(item.preferredWidth, 186)
         item.caption = .label("Final Cut", fixed: true)
-        XCTAssertEqual(item.preferredWidth, 196)
+        XCTAssertEqual(item.preferredWidth, 186)
         item.caption = .label(String(repeating: "字", count: 100), fixed: false)
-        XCTAssertEqual(item.preferredWidth, 196)
+        XCTAssertEqual(item.preferredWidth, 186)
         item.caption = .icon
-        XCTAssertEqual(item.preferredWidth, 40)
+        XCTAssertEqual(item.preferredWidth, 34)
     }
 
     func testFitCapsOnlyLongLabelsAndKeepsIconsAndFolders() {
         let desired: [CGFloat] = [40, 72, 48, 104, 196, 196]
         let wide = StripLayout(screenWidth: 1920, preferredWidths: desired,
-                               compact: false, permission: false, drawer: true)
+                               permission: false, drawer: true)
         XCTAssertEqual(wide.widths, desired)
         let narrow = StripLayout(screenWidth: 780, preferredWidths: desired,
-                                 compact: false, permission: false, drawer: true)
+                                 permission: false, drawer: true)
         XCTAssertEqual(narrow.overflow, 0)
         XCTAssertEqual(Array(narrow.widths.prefix(4)), [40, 72, 48, 104])
         XCTAssertEqual(narrow.widths[4], narrow.widths[5])

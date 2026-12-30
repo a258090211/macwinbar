@@ -28,22 +28,25 @@ struct SettingsState: Equatable {
         }
     }
 
-    var compact = false
     var titles = TitleMode.automatic
     var badges = true
     var aiActivity = true
     var aiHookCopied = false
     var hoverPreview = true
+    var showLauncher = true
+    var showDrawer = true
     var showTrash = true
-    var showDesktop = true
     var showClockCalendar = true
     var showWeather = true
     var showControlCenter = true
     var showSystemMonitor = true
+    var showBattery = true
     var showNowPlaying = true
     var showInputSource = true
     var showVPN = true
     var showAgentQuota = true
+    var showWorkerDashboard = true
+    var trayOrder: [TrayWidgetID] = TrayWidgetID.defaultOrder
     var glass = true
     var supportsGlass = true
     var autoHide = false
@@ -72,9 +75,10 @@ struct SettingsState: Equatable {
 }
 
 enum SettingsAction {
-    case compact(Bool), titles(TitleMode), badges(Bool), aiActivity(Bool), openAIStatusDir, copyAIHookScript
-    case hoverPreview(Bool), showTrash(Bool), showDesktop(Bool), glass(Bool), autoHide(Bool)
-    case showClockCalendar(Bool), showWeather(Bool), showControlCenter(Bool), showSystemMonitor(Bool), showNowPlaying(Bool), showInputSource(Bool), showVPN(Bool), showAgentQuota(Bool)
+    case titles(TitleMode), badges(Bool), aiActivity(Bool), openAIStatusDir, copyAIHookScript
+    case hoverPreview(Bool), showLauncher(Bool), showDrawer(Bool), showTrash(Bool), glass(Bool), autoHide(Bool)
+    case showClockCalendar(Bool), showWeather(Bool), showControlCenter(Bool), showSystemMonitor(Bool), showBattery(Bool), showNowPlaying(Bool), showInputSource(Bool), showVPN(Bool), showAgentQuota(Bool), showWorkerDashboard(Bool)
+    case moveTrayWidget(TrayWidgetID, Int), resetTrayOrder
     case avoid(Bool), topSplit(Bool), switcherHotKey(Bool), switcherCombo(HotKeyCombo), resetSwitcherCombo, exposeRightClickClose(Bool), fast(Bool), precise(Bool)
     case favorites(Bool), resetFavorites, resetOrder
     case pinApp, pinFolder, addToDrawer, open(URL), unpin(URL), store(URL, Bool)
@@ -238,7 +242,6 @@ private struct SettingsView: View {
     }
 
     private var titleHint: String {
-        if state.compact { return "小任务栏只显示图标，切回常规后沿用原来的标题方式。" }
         switch state.titles {
         case .automatic: return "同一应用打开多个窗口时，自动显示能区分它们的标题。"
         case .fixedWidth: return "同一应用打开多个窗口时，为每个标题预留 140 点。"
@@ -247,21 +250,29 @@ private struct SettingsView: View {
         }
     }
 
+    private func trayToggleBinding(_ widget: TrayWidgetID) -> Binding<Bool> {
+        switch widget {
+        case .systemMonitor: return binding(\.showSystemMonitor, SettingsAction.showSystemMonitor)
+        case .workerDashboard: return binding(\.showWorkerDashboard, SettingsAction.showWorkerDashboard)
+        case .agentQuota: return binding(\.showAgentQuota, SettingsAction.showAgentQuota)
+        case .vpn: return binding(\.showVPN, SettingsAction.showVPN)
+        case .battery: return binding(\.showBattery, SettingsAction.showBattery)
+        case .inputSource: return binding(\.showInputSource, SettingsAction.showInputSource)
+        case .controlCenter: return binding(\.showControlCenter, SettingsAction.showControlCenter)
+        case .weather: return binding(\.showWeather, SettingsAction.showWeather)
+        case .clockCalendar: return binding(\.showClockCalendar, SettingsAction.showClockCalendar)
+        }
+    }
+
     @ViewBuilder private var bar: some View {
         Section("布局") {
-            LabeledContent("任务栏大小") {
-                Picker("任务栏大小", selection: binding(\.compact, SettingsAction.compact)) {
-                    Text("常规").tag(false)
-                    Text("小任务栏").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 174)
-            }
             LabeledContent {
                 Picker("窗口标题", selection: binding(\.titles, SettingsAction.titles)) {
                     Text("自动").tag(TitleMode.automatic)
                     Text("固定宽度").tag(TitleMode.fixedWidth)
                     Text("仅图标").tag(TitleMode.iconOnly)
                     Text("始终显示").tag(TitleMode.always)
-                }.labelsHidden().frame(width: 118).disabled(state.compact)
+                }.labelsHidden().frame(width: 118)
             } label: { label("窗口标题", titleHint) }
         }
         Section("外观与显示") {
@@ -281,21 +292,61 @@ private struct SettingsView: View {
                     label("本地 Hook 接入", "可选：将状态 JSON 写入 ai-status 目录即可精准上报审批与摘要。")
                 }
             }
-            option("显示废纸篓", "在任务栏右侧显示原生废纸篓，支持拖入删除与右键清倒。", \.showTrash, SettingsAction.showTrash)
-            option("显示「显示桌面」按钮", "在任务栏最右侧一键收起或恢复当前屏幕窗口。", \.showDesktop, SettingsAction.showDesktop)
             if state.supportsGlass {
                 option("程序坞玻璃", "使用系统程序坞风格的透明材质。", \.glass, SettingsAction.glass)
             }
         }
-        Section("底部系统托盘") {
-            option("时钟与日历", "在右下角显示时间与日期/休班，点击展开独立节假日月历浮窗。", \.showClockCalendar, SettingsAction.showClockCalendar)
-            option("天气预报", "在右下角显示实时天气图标与温度，点击展开独立天气预报浮窗。", \.showWeather, SettingsAction.showWeather)
-            option("控制中心", "集成 Wi-Fi、蓝牙、音量/输出设备、按应用独立调音、多屏亮度/DDC、防休眠、深色/夜览与键盘背光。", \.showControlCenter, SettingsAction.showControlCenter)
-            option("输入法切换", "在右下角区块显示当前输入法标识，左键选择输入法，右键一键循环切换。", \.showInputSource, SettingsAction.showInputSource)
-            option("代理 / VPN", "在右下角区块显示代理状态图标，左键打开节点与模式面板，右键快速切换规则/直连。", \.showVPN, SettingsAction.showVPN)
-            option("Agent 余量看板", "实时监测 Codex、Antigravity、Claude Code 等本地 Agent 配额余量与重置倒计时。", \.showAgentQuota, SettingsAction.showAgentQuota)
-            option("系统监控指标", "在任务栏右侧实时显示 CPU 与温度，点击展开完整硬件监控与风扇/电源控制。", \.showSystemMonitor, SettingsAction.showSystemMonitor)
-            option("正在播放", "自动识别当前音乐播放并支持点击展开控制浮窗，右键可一键播放/暂停。", \.showNowPlaying, SettingsAction.showNowPlaying)
+        Section("任务栏组件") {
+            option("启动台", "在任务栏应用区左侧显示启动台按钮，点击快速检索并打开应用。", \.showLauncher, SettingsAction.showLauncher)
+            option("应用抽屉", "在任务栏应用区右侧显示应用抽屉，支持拖入窗口或固定应用以收纳。", \.showDrawer, SettingsAction.showDrawer)
+            option("废纸篓", "在任务栏应用区右侧显示原生废纸篓，支持拖入删除与右键清倒。", \.showTrash, SettingsAction.showTrash)
+            option("正在播放", "在任务栏左侧显示当前音乐播放与歌词，点击展开媒体控制浮窗，右键播放/暂停。", \.showNowPlaying, SettingsAction.showNowPlaying)
+        }
+        Section {
+            ForEach(Array(state.trayOrder.enumerated()), id: \.element.id) { idx, widget in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(widget.title)
+                        Text(widget.detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 2) {
+                        Button {
+                            model.send(.moveTrayWidget(widget, -1))
+                        } label: {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(idx == 0)
+                        .help("向左/前移动")
+
+                        Button {
+                            model.send(.moveTrayWidget(widget, 1))
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(idx == state.trayOrder.count - 1)
+                        .help("向右/后移动")
+                    }
+                    Toggle("", isOn: trayToggleBinding(widget))
+                        .labelsHidden()
+                }
+            }
+            if state.trayOrder != TrayWidgetID.defaultOrder {
+                Button("恢复默认图标顺序") {
+                    model.send(.resetTrayOrder)
+                }
+            }
+        } header: {
+            Text("右侧托盘图标与顺序")
         }
     }
 

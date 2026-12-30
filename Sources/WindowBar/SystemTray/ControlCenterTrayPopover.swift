@@ -193,9 +193,6 @@ struct ControlCenterView: View {
                 )
             }
 
-            // 0.5 Quick Proxy / VPN Card
-            proxyQuickCard
-
             // 1. System Volume + Output Picker
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
@@ -935,14 +932,10 @@ struct ControlCenterView: View {
         .panelCardSurface(cornerRadius: 10)
     }
 
-    // MARK: - Tab 2: Connectivity (Proxy/VPN, Wi-Fi, Bluetooth, Audio)
+    // MARK: - Tab 2: Connectivity (Wi-Fi, Bluetooth, Audio)
 
     private var connectivityBody: some View {
         VStack(alignment: .leading, spacing: PanelMetrics.sectionSpacing) {
-            proxyVPNSection
-
-            PanelSectionDivider()
-
             // Wi-Fi Section
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
