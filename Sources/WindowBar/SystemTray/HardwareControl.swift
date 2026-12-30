@@ -19,6 +19,25 @@ struct DisplayEntry: Identifiable, Equatable {
     var edrBoost: Double = 1.0
 }
 
+struct CaffeinateAssertionPlan: Equatable {
+    let preventDisplay: Bool
+    let downgradedForLock: Bool
+}
+
+enum CaffeinateAssertionPolicy {
+    static func resolve(
+        preventDisplaySleep: Bool,
+        allowDisplaySleepWhenLocked: Bool,
+        isScreenLocked: Bool
+    ) -> CaffeinateAssertionPlan {
+        let shouldDowngrade = preventDisplaySleep && allowDisplaySleepWhenLocked && isScreenLocked
+        return CaffeinateAssertionPlan(
+            preventDisplay: preventDisplaySleep && !shouldDowngrade,
+            downgradedForLock: shouldDowngrade
+        )
+    }
+}
+
 final class HardwareControl {
     static let shared = HardwareControl()
 
@@ -28,15 +47,42 @@ final class HardwareControl {
     // MARK: - Native IOKit Caffeinate (Prevent display sleep/lock by default; optional system-only mode)
     private let preventDisplayKey = "MacKit.Caffeinate.PreventDisplaySleep.v1"
     private let alwaysOnPersistKey = "MacKit.Caffeinate.AlwaysOnActive.v1"
+    private let allowDisplaySleepWhenLockedKey = "MacKit.Caffeinate.AllowDisplaySleepWhenLocked.v1"
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var isAssertionActive: Bool = false
+    private var isScreenLocked: Bool = false
+    private var downgradedDisplayAssertionForLock: Bool = false
     private var caffeinateTimer: Timer?
     private var caffeinateEndDate: Date?
     var caffeinateRemainingLabel: String = ""
     var onCaffeinateChanged: ((Bool) -> Void)?
 
     var isCaffeinateOn: Bool { isAssertionActive }
+
+    /// When true (default), manually locking the screen downgrades PreventUserIdleDisplaySleep
+    /// to PreventUserIdleSystemSleep so the display can turn off while background tasks stay awake,
+    /// and automatically restores display-sleep prevention on unlock.
+    var allowDisplaySleepWhenLocked: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: allowDisplaySleepWhenLockedKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: allowDisplaySleepWhenLockedKey)
+        }
+        set {
+            guard newValue != allowDisplaySleepWhenLocked else { return }
+            UserDefaults.standard.set(newValue, forKey: allowDisplaySleepWhenLockedKey)
+            if isAssertionActive && isScreenLocked {
+                if newValue && preventDisplaySleep && !downgradedDisplayAssertionForLock {
+                    handleScreenLocked()
+                } else if !newValue && downgradedDisplayAssertionForLock {
+                    downgradedDisplayAssertionForLock = false
+                    _ = replaceAssertion(preventDisplay: preventDisplaySleep)
+                }
+            }
+        }
+    }
 
     /// When true (default), uses PreventUserIdleDisplaySleep to block display sleep & auto-lock.
     /// When false, uses PreventUserIdleSystemSleep (allows display sleep / auto-lock).
@@ -50,6 +96,7 @@ final class HardwareControl {
         set {
             guard newValue != preventDisplaySleep else { return }
             UserDefaults.standard.set(newValue, forKey: preventDisplayKey)
+            downgradedDisplayAssertionForLock = false
             if isAssertionActive {
                 if let end = caffeinateEndDate {
                     let remain = max(1, Int(ceil(end.timeIntervalSinceNow)))
@@ -79,6 +126,7 @@ final class HardwareControl {
 
     private init() {
         try? FileManager.default.createDirectory(at: confDir, withIntermediateDirectories: true)
+        isScreenLocked = Self.querySessionScreenLocked()
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -93,9 +141,74 @@ final class HardwareControl {
             NativeDDC.shared.invalidateCache()
             self.pruneStaleDimmerWindows()
         }
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleScreenLocked()
+        }
+        dnc.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleScreenUnlocked()
+        }
     }
 
     // MARK: - Caffeinate Control
+
+    private static func querySessionScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
+        if let lockedNum = dict["CGSSessionScreenIsLocked"] as? NSNumber { return lockedNum.boolValue }
+        return false
+    }
+
+    private func replaceAssertion(preventDisplay: Bool) -> Bool {
+        let assertionType = (preventDisplay
+            ? kIOPMAssertionTypePreventUserIdleDisplaySleep
+            : kIOPMAssertionTypePreventUserIdleSystemSleep) as CFString
+        let reason = (preventDisplay
+            ? "WindowBar Caffeinate (Prevent Display Sleep)"
+            : "WindowBar Caffeinate (Prevent System Sleep)") as CFString
+        var newID: IOPMAssertionID = 0
+        let res = IOPMAssertionCreateWithName(
+            assertionType,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &newID
+        )
+        guard res == kIOReturnSuccess else { return false }
+        let oldID = sleepAssertionID
+        let hadOld = isAssertionActive
+        sleepAssertionID = newID
+        isAssertionActive = true
+        if hadOld && oldID != 0 {
+            IOPMAssertionRelease(oldID)
+        }
+        return true
+    }
+
+    private func handleScreenLocked() {
+        isScreenLocked = true
+        guard isAssertionActive, preventDisplaySleep, allowDisplaySleepWhenLocked, !downgradedDisplayAssertionForLock else {
+            return
+        }
+        if replaceAssertion(preventDisplay: false) {
+            downgradedDisplayAssertionForLock = true
+        }
+    }
+
+    private func handleScreenUnlocked() {
+        isScreenLocked = false
+        guard downgradedDisplayAssertionForLock else { return }
+        downgradedDisplayAssertionForLock = false
+        guard isAssertionActive, preventDisplaySleep else { return }
+        _ = replaceAssertion(preventDisplay: true)
+    }
 
     func restoreCaffeinateIfNeeded() {
         if UserDefaults.standard.bool(forKey: alwaysOnPersistKey) && !isAssertionActive {
@@ -113,21 +226,14 @@ final class HardwareControl {
 
     func startCaffeinate(seconds: Int) {
         stopCaffeinate(clearPersistence: false)
-        let preventDisplay = preventDisplaySleep
-        let assertionType = (preventDisplay
-            ? kIOPMAssertionTypePreventUserIdleDisplaySleep
-            : kIOPMAssertionTypePreventUserIdleSystemSleep) as CFString
-        let reason = (preventDisplay
-            ? "MacKit 防休眠（防息屏锁屏）"
-            : "MacKit 防休眠（允许息屏）") as CFString
-        let res = IOPMAssertionCreateWithName(
-            assertionType,
-            IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            reason,
-            &sleepAssertionID
+        isScreenLocked = Self.querySessionScreenLocked()
+        let plan = CaffeinateAssertionPolicy.resolve(
+            preventDisplaySleep: preventDisplaySleep,
+            allowDisplaySleepWhenLocked: allowDisplaySleepWhenLocked,
+            isScreenLocked: isScreenLocked
         )
-        if res == kIOReturnSuccess {
-            isAssertionActive = true
+        if replaceAssertion(preventDisplay: plan.preventDisplay) {
+            downgradedDisplayAssertionForLock = plan.downgradedForLock
             if seconds > 0 {
                 UserDefaults.standard.set(false, forKey: alwaysOnPersistKey)
                 caffeinateEndDate = Date().addingTimeInterval(TimeInterval(seconds))
@@ -149,6 +255,7 @@ final class HardwareControl {
         caffeinateTimer?.invalidate()
         caffeinateTimer = nil
         caffeinateEndDate = nil
+        downgradedDisplayAssertionForLock = false
         if clearPersistence {
             UserDefaults.standard.set(false, forKey: alwaysOnPersistKey)
         }

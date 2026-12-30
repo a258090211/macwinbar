@@ -172,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
+        HardwareControl.shared.restoreCaffeinateIfNeeded()
         launcher.preload()
         members.handler = { [weak self] command in self?.handleMember(command) }
         members.closed = { [weak self] in self?.scheduleRender() }
@@ -384,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        HardwareControl.shared.stopCaffeinate(clearPersistence: false)
         AppVolumeController.shared.shutdownAllTaps()
         cancelPresentations()
         split.stop()

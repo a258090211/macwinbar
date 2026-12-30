@@ -423,4 +423,38 @@ final class SystemTrayTests: XCTestCase {
         XCTAssertEqual(res.state.bundleIdentifier, "com.tencent.QQMusicMac")
         XCTAssertTrue(res.state.isPlaying)
     }
+
+    func testCaffeinateAssertionPolicyDowngradesOnManualLockAndRestoresOnUnlock() {
+        let unlocked = CaffeinateAssertionPolicy.resolve(
+            preventDisplaySleep: true,
+            allowDisplaySleepWhenLocked: true,
+            isScreenLocked: false
+        )
+        XCTAssertTrue(unlocked.preventDisplay)
+        XCTAssertFalse(unlocked.downgradedForLock)
+
+        let lockedDowngraded = CaffeinateAssertionPolicy.resolve(
+            preventDisplaySleep: true,
+            allowDisplaySleepWhenLocked: true,
+            isScreenLocked: true
+        )
+        XCTAssertFalse(lockedDowngraded.preventDisplay)
+        XCTAssertTrue(lockedDowngraded.downgradedForLock)
+
+        let lockedNoDowngrade = CaffeinateAssertionPolicy.resolve(
+            preventDisplaySleep: true,
+            allowDisplaySleepWhenLocked: false,
+            isScreenLocked: true
+        )
+        XCTAssertTrue(lockedNoDowngrade.preventDisplay)
+        XCTAssertFalse(lockedNoDowngrade.downgradedForLock)
+
+        let systemOnly = CaffeinateAssertionPolicy.resolve(
+            preventDisplaySleep: false,
+            allowDisplaySleepWhenLocked: true,
+            isScreenLocked: true
+        )
+        XCTAssertFalse(systemOnly.preventDisplay)
+        XCTAssertFalse(systemOnly.downgradedForLock)
+    }
 }
