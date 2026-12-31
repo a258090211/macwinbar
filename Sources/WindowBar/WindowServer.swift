@@ -133,6 +133,127 @@ extension WindowServer {
             return Surface(pid: pid, number: number, frame: frame, layer: layer)
         }
     }
+
+    struct FullScreenCandidate: Equatable {
+        let pid: pid_t
+        let number: CGWindowID
+        let frame: CGRect
+        let layer: Int
+        let isTrackedFullScreen: Bool
+        let hasStandardChrome: Bool?
+    }
+
+    private typealias DisplayCaptured = @convention(c) (CGDirectDisplayID) -> UInt32
+    private static let displayCaptured = symbol("CGDisplayIsCaptured", as: DisplayCaptured.self)
+
+    static func isDisplayCaptured(_ screenID: UInt32) -> Bool {
+        guard screenID != 0, let displayCaptured else { return false }
+        return displayCaptured(screenID) != 0
+    }
+
+    static func fullScreenCandidates(trackedWindows: [TrackedWindow]) -> [FullScreenCandidate] {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                     kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let selfPID = getpid()
+        var trackedByNumber = [CGWindowID: TrackedWindow]()
+        var trackedByPID = [pid_t: [TrackedWindow]]()
+        for window in trackedWindows {
+            if let number = window.number { trackedByNumber[number] = window }
+            trackedByPID[window.pid, default: []].append(window)
+        }
+        var regularByPID = [pid_t: Bool]()
+        return rows.compactMap { row in
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != selfPID,
+                  let layer = row[kCGWindowLayer as String] as? Int, layer >= 0,
+                  let number = row[kCGWindowNumber as String] as? CGWindowID,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw),
+                  frame.width >= 100, frame.height >= 100,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) >= 0.05 else { return nil }
+            let isRegular: Bool
+            if let cached = regularByPID[pid] {
+                isRegular = cached
+            } else {
+                isRegular = NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+                regularByPID[pid] = isRegular
+            }
+            guard isRegular else { return nil }
+            let matched = trackedByNumber[number] ?? trackedByPID[pid]?.first {
+                guard let rect = $0.frame else { return false }
+                return SplitLayout.close(frame, rect)
+            }
+            return FullScreenCandidate(
+                pid: pid,
+                number: number,
+                frame: frame,
+                layer: layer,
+                isTrackedFullScreen: matched?.fullScreen == true,
+                hasStandardChrome: matched.map(\.controls.hasAnyButton)
+            )
+        }
+    }
+
+    static func isDisplayCoveredByFullScreenWindow(
+        display: Display,
+        candidates: [FullScreenCandidate],
+        axTrusted: Bool
+    ) -> Bool {
+        let displayRect = display.flipped(display.frame)
+        let visibleRect = display.flipped(display.visible)
+        let menuBarVisible = visibleRect.minY > displayRect.minY + 4
+        let tol: CGFloat = 2
+        var blockingPIDs = Set<pid_t>()
+
+        for candidate in candidates {
+            let intersection = candidate.frame.intersection(displayRect)
+            guard !intersection.isNull, intersection.width >= 100, intersection.height >= 100 else { continue }
+
+            let coversFullDisplay =
+                candidate.frame.minX <= displayRect.minX + tol &&
+                candidate.frame.minY <= displayRect.minY + tol &&
+                candidate.frame.maxX >= displayRect.maxX - tol &&
+                candidate.frame.maxY >= displayRect.maxY - tol
+
+            let coversVisibleDisplay =
+                candidate.frame.minX <= visibleRect.minX + tol &&
+                candidate.frame.minY <= visibleRect.minY + tol &&
+                candidate.frame.maxX >= visibleRect.maxX - tol &&
+                candidate.frame.maxY >= visibleRect.maxY - tol
+
+            let isFullScreenWindow: Bool
+            if candidate.isTrackedFullScreen && coversVisibleDisplay {
+                isFullScreenWindow = true
+            } else if coversFullDisplay && menuBarVisible {
+                // Covers the visible menu bar and the entire display; ordinary titled windows cannot do this.
+                isFullScreenWindow = true
+            } else if candidate.layer > 0 && (coversFullDisplay || coversVisibleDisplay) {
+                // Elevated-layer fullscreen game/presentation window (e.g. mainMenu/status/screenSaver/shielding).
+                isFullScreenWindow = true
+            } else if coversFullDisplay && !menuBarVisible {
+                // Menu bar is auto-hidden: exclude normal maximized apps that expose standard window buttons.
+                if candidate.hasStandardChrome == true {
+                    isFullScreenWindow = false
+                } else if candidate.hasStandardChrome == false || axTrusted {
+                    isFullScreenWindow = true
+                } else {
+                    isFullScreenWindow = false
+                }
+            } else if coversVisibleDisplay && candidate.layer == 0 {
+                // Borderless fullscreen below a notch/menu bar when AX explicitly confirms no standard buttons.
+                isFullScreenWindow = (candidate.hasStandardChrome == false)
+            } else {
+                isFullScreenWindow = false
+            }
+
+            if isFullScreenWindow {
+                return !blockingPIDs.contains { $0 != candidate.pid }
+            }
+            if candidate.layer == 0 {
+                blockingPIDs.insert(candidate.pid)
+            }
+        }
+        return false
+    }
 }
 
 extension WindowServer {

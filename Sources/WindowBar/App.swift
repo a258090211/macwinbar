@@ -265,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     self.badges.refresh()
                     self.aiActivity.refresh()
+                    self.scheduleFullScreenSync()
                     self.scheduleRender()
                 }
             })
@@ -282,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged(_:)),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        startFullScreenMonitor()
         wasTrusted = index.trusted
         rescan()
         if handoff != nil {
@@ -391,6 +393,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         split.stop()
         refreshTimer?.invalidate()
         labelTimer?.invalidate()
+        fullScreenPollTimer?.invalidate()
+        fullScreenSyncWorkItems.forEach { $0.cancel() }
+        fullScreenSyncWorkItems.removeAll()
         badges.start(false)
         aiActivity.start(false)
         trash.stop()
@@ -444,6 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Recompute move tracking and reread frames that macOS may have moved
         // before the screen notification arrived.
         rescan()
+        scheduleFullScreenSync()
     }
 
     private func updateDisplays() { rebuildPanels(force: false) }
@@ -652,10 +658,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 [weak self] _ in MainActor.assumeIsolated { self?.scheduleRender() }
             }
         }
+        syncFullScreenVisibility()
         scheduleAvoidance(windows, apps: apps)
         actions.discardClosed(keeping: windows)
         let entries = Dictionary(uniqueKeysWithValues: zip(windows, titles).map { ($0.id, ($0, $1)) })
-        syncFullScreenVisibility()
         for (i, panel) in panels.enumerated() {
             panel.drawerBadge = badges.newBadge(for: launcher.drawer, names: launcher.drawer.map(launcher.name))
             let tasks: [BarItem]
@@ -967,7 +973,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let candidates = windows.compactMap { window -> (WindowTarget, Display)? in
             guard window.available, !window.minimized, !window.fullScreen,
                   let app = apps[window.pid], !app.isHidden, let frame = window.frame else { return nil }
-            let display = displays[Display.owner(of: frame, among: displays)]
+            let ownerIndex = Display.owner(of: frame, among: displays)
+            guard !panels[ownerIndex].hiddenForFullScreen else { return nil }
+            let display = displays[ownerIndex]
             guard display.coversWorkArea(frame) || actions.hasAvoidance(window.id) else { return nil }
             return (WindowTarget(window: window, app: app), display)
         }
@@ -1516,6 +1524,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var fullScreenSyncWorkItems: [DispatchWorkItem] = []
+    private var fullScreenPollTimer: Timer?
+
+    private func startFullScreenMonitor() {
+        fullScreenPollTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFullScreenVisibility() }
+        }
+        timer.tolerance = 0.35
+        fullScreenPollTimer = timer
+    }
 
     private func scheduleFullScreenSync() {
         fullScreenSyncWorkItems.forEach { $0.cancel() }
@@ -1533,8 +1551,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func syncFullScreenVisibility() {
         guard !panels.isEmpty else { return }
         let catalog = WindowServer.SpaceCatalog()
+        let candidates = WindowServer.fullScreenCandidates(trackedWindows: index.windows)
         for (i, panel) in panels.enumerated() {
             let isFS = catalog.isDisplayInFullScreen(uuid: panel.display.uuid, isPrimary: i == 0)
+                || WindowServer.isDisplayCaptured(panel.display.screenID)
+                || WindowServer.isDisplayCoveredByFullScreenWindow(
+                    display: panel.display,
+                    candidates: candidates,
+                    axTrusted: index.trusted
+                )
             if isFS && !panel.hiddenForFullScreen {
                 dismissAllPopovers()
             }
